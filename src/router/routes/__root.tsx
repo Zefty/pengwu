@@ -6,6 +6,7 @@ import {
 	Scripts,
 } from "@tanstack/react-router";
 import { TanStackRouterDevtoolsPanel } from "@tanstack/react-router-devtools";
+import { Analytics } from "@vercel/analytics/react";
 import { AppWrapper } from "@/client/components/AppWrapper";
 import type { RouterContext } from "@/router";
 import appCss from "@/router/routes/styles.css?url";
@@ -51,6 +52,7 @@ function RootDocument({ children }: { children: React.ReactNode }) {
 			</head>
 			<body>
 				<AppWrapper>{children}</AppWrapper>
+				<Analytics />
 				<TanStackDevtools
 					config={{
 						position: "bottom-right",
