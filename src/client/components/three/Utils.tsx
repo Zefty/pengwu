@@ -1,34 +1,89 @@
 import { useFrame, useThree } from "@react-three/fiber";
-import { useRef } from "react";
-import type * as THREE from "three";
+import { useEffect, useRef } from "react";
+import * as THREE from "three";
 
-export function ResponsiveContainer({
+// Size of the iceberg + penguin as seen by the camera at scale 1 (world
+// units), and how far its visual centre sits from the group origin.
+const CONTENT_WIDTH = 8.6;
+const CONTENT_HEIGHT = 6.8;
+const CONTENT_OFFSET_RIGHT = 0.5;
+const CONTENT_OFFSET_UP = -0.35;
+
+/**
+ * Fits the scene into a DOM element ("slot") that the page layout reserves
+ * for it, so the iceberg sits wherever CSS puts the slot at every screen
+ * size and never ends up behind the copy.
+ */
+export function FitToSlot({
+	slotId,
 	children,
 }: {
+	slotId: string;
 	children?: React.ReactNode;
 }) {
-	const { size } = useThree();
-	let scale = 0.6;
-	let position = [0, -0.9, 0] as [number, number, number];
+	const ref = useRef<THREE.Group>(null);
+	const camera = useThree((s) => s.camera);
+	const gl = useThree((s) => s.gl);
+	const size = useThree((s) => s.size);
 
-	if (size.width >= 1920) {
-		scale = 1;
-		position = [5, 0, 0];
-	} else if (size.width >= 1280) {
-		scale = 0.85;
-		position = [4, 0, 0];
-	} else if (size.width >= 1024) {
-		scale = 0.75;
-		position = [3, 0, 0];
-	} else if (size.width >= 768) {
-		scale = 0.7;
-		position = [1.5, -0.6, 0];
-	}
-	return (
-		<group scale={scale} position={position}>
-			{children}
-		</group>
-	);
+	useEffect(() => {
+		const slot = document.getElementById(slotId);
+		const group = ref.current;
+		if (!slot || !group) return;
+		// Re-run after R3F resizes the canvas so the camera aspect is current.
+		if (!size.width || !size.height) return;
+		const persp = camera as THREE.PerspectiveCamera;
+
+		const fitToSlot = () => {
+			const s = slot.getBoundingClientRect();
+			const c = gl.domElement.getBoundingClientRect();
+			if (!c.width || !c.height || !s.width || !s.height) return;
+			persp.updateMatrixWorld();
+
+			// Slot centre → point on the plane through the origin facing the camera.
+			const ndc = new THREE.Vector3(
+				((s.left + s.width / 2 - c.left) / c.width) * 2 - 1,
+				-((s.top + s.height / 2 - c.top) / c.height) * 2 + 1,
+				0.5,
+			).unproject(persp);
+			const dir = ndc.sub(persp.position).normalize();
+			const forward = new THREE.Vector3();
+			persp.getWorldDirection(forward);
+			const t = -persp.position.dot(forward) / dir.dot(forward);
+			const point = persp.position.clone().add(dir.multiplyScalar(t));
+
+			// World units per CSS pixel at that depth.
+			const depth = persp.position.length();
+			const worldPerPx =
+				(2 * depth * Math.tan(THREE.MathUtils.degToRad(persp.fov / 2))) /
+				c.height;
+			const scale = Math.min(
+				(s.width * worldPerPx) / CONTENT_WIDTH,
+				(s.height * worldPerPx) / CONTENT_HEIGHT,
+			);
+
+			const right = new THREE.Vector3(1, 0, 0).applyQuaternion(
+				persp.quaternion,
+			);
+			const up = new THREE.Vector3(0, 1, 0).applyQuaternion(persp.quaternion);
+			point
+				.addScaledVector(right, -CONTENT_OFFSET_RIGHT * scale)
+				.addScaledVector(up, -CONTENT_OFFSET_UP * scale);
+
+			group.position.copy(point);
+			group.scale.setScalar(scale);
+		};
+
+		fitToSlot();
+		const observer = new ResizeObserver(fitToSlot);
+		observer.observe(slot);
+		observer.observe(gl.domElement);
+		// The slot can move without resizing (e.g. web fonts reflow the copy).
+		if (slot.parentElement) observer.observe(slot.parentElement);
+		return () => observer.disconnect();
+	}, [slotId, camera, gl, size]);
+
+	return <group ref={ref}>{children}</group>;
 }
 
 /** Lifts the scene as the page scrolls so the iceberg drifts out of view. */

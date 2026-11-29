@@ -4,6 +4,15 @@
 @import "@fontsource-variable/outfit";
 
 @custom-variant dark (&:is(.dark *));
+/* Side-by-side hero: any laptop/desktop, or a landscape tablet/phone. */
+@custom-variant wide {
+  @media (min-width: 64rem) {
+    @slot;
+  }
+  @media (min-width: 48rem) and (orientation: landscape) {
+    @slot;
+  }
+}
 
 /*
  * "Polar night" palette. The site is theme-locked to this one scene (night

@@ -3,17 +3,15 @@ import { Canvas } from "@react-three/fiber";
 import { useInView, useReducedMotion } from "motion/react";
 import { Suspense, useRef, useState } from "react";
 import { IceBerg, PudgyPenguin, Ripples } from "./Assets";
-import {
-	createFloatBus,
-	FloatingRig,
-	ParallaxGroup,
-	ResponsiveContainer,
-} from "./Utils";
+import { createFloatBus, FitToSlot, FloatingRig, ParallaxGroup } from "./Utils";
 
 export function PengwuCanvas({
 	containerRef,
+	slotId,
 }: {
 	containerRef: React.RefObject<HTMLDivElement | null>;
+	/** id of the element the hero layout reserves for the iceberg */
+	slotId: string;
 }) {
 	const wrapperRef = useRef<HTMLDivElement>(null);
 	const [bus] = useState(createFloatBus);
@@ -22,11 +20,7 @@ export function PengwuCanvas({
 	const inView = useInView(wrapperRef, { root: containerRef, margin: "0px" });
 
 	return (
-		<div
-			ref={wrapperRef}
-			className="absolute inset-x-0 top-0 -z-10 h-[100dvh]"
-			aria-hidden
-		>
+		<div ref={wrapperRef} className="absolute inset-0 -z-10" aria-hidden>
 			<Canvas
 				frameloop={inView ? "always" : "never"}
 				dpr={[1, 1.75]}
@@ -55,7 +49,7 @@ export function PengwuCanvas({
 						intensity={1.4}
 						color="#9fe8ff"
 					/>
-					<ResponsiveContainer>
+					<FitToSlot slotId={slotId}>
 						<ParallaxGroup scrollRef={containerRef}>
 							<Ripples bus={bus} reduceMotion={reduceMotion} />
 							<FloatingRig bus={bus} reduceMotion={reduceMotion}>
@@ -80,7 +74,7 @@ export function PengwuCanvas({
 								/>
 							)}
 						</ParallaxGroup>
-					</ResponsiveContainer>
+					</FitToSlot>
 				</Suspense>
 			</Canvas>
 		</div>
