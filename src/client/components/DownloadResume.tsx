@@ -3,12 +3,17 @@ import { IconDownload } from "@tabler/icons-react";
 export function DownloadResume() {
 	return (
 		<a
-			className="w-40 h-10 text-xs md:text-base md:w-48 md:h-12 rounded-full flex justify-center items-center gap-2 bg-primary text-primary-foreground"
-			href="Jaime_Wu_CV.pdf"
+			className="glass pressable group flex h-12 items-center gap-2.5 rounded-full pr-6 pl-2 font-semibold text-ice transition-colors duration-200 hover:text-beak"
+			href="/Jaime_Wu_CV.pdf"
 			download="Jaime_Wu_CV.pdf"
 		>
-			<IconDownload className="size-4 stroke-3" />
-			Download Resume
+			<span className="grid size-8 place-items-center overflow-hidden rounded-full bg-beak text-primary-foreground">
+				<IconDownload
+					className="size-4 transition-transform duration-300 ease-out-strong group-hover:translate-y-0.5"
+					stroke={2.5}
+				/>
+			</span>
+			Download resume
 		</a>
 	);
 }

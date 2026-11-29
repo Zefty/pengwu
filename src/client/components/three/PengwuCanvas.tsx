@@ -1,45 +1,88 @@
-import { Environment } from "@react-three/drei";
+import { Environment, Sparkles } from "@react-three/drei";
 import { Canvas } from "@react-three/fiber";
-import { lazy, Suspense } from "react";
-import { BobblingObject, ParallaxGroup, ResponsiveContainer } from "./Utils";
-
-const PudgyPenguin = lazy(() =>
-	import("./Assets").then((m) => ({ default: m.PudgyPenguin })),
-);
-
-const IceBerg = lazy(() =>
-	import("./Assets").then((m) => ({ default: m.IceBerg })),
-);
+import { useInView, useReducedMotion } from "motion/react";
+import { Suspense, useRef, useState } from "react";
+import { IceBerg, PudgyPenguin, Ripples } from "./Assets";
+import {
+	createFloatBus,
+	FloatingRig,
+	ParallaxGroup,
+	ResponsiveContainer,
+} from "./Utils";
 
 export function PengwuCanvas({
 	containerRef,
 }: {
 	containerRef: React.RefObject<HTMLDivElement | null>;
 }) {
+	const wrapperRef = useRef<HTMLDivElement>(null);
+	const [bus] = useState(createFloatBus);
+	const reduceMotion = useReducedMotion() ?? false;
+	// Stop rendering entirely once the hero is scrolled out of view.
+	const inView = useInView(wrapperRef, { root: containerRef, margin: "0px" });
+
 	return (
-		<main className="-z-10 inset-0 absolute">
+		<div
+			ref={wrapperRef}
+			className="absolute inset-x-0 top-0 -z-10 h-[100dvh]"
+			aria-hidden
+		>
 			<Canvas
+				frameloop={inView ? "always" : "never"}
+				dpr={[1, 1.75]}
+				// Content sits on top of the canvas, so listen on the scroll
+				// container and map pointer coords against the canvas rect itself
+				// (R3F's default uses offsetX of whatever element was hovered).
+				eventSource={containerRef as React.RefObject<HTMLElement>}
 				onCreated={(state) => {
-					if (state.events.connect) {
-						state.events.connect(containerRef.current);
-					}
+					state.setEvents({
+						compute: (event, s) => {
+							const rect = s.gl.domElement.getBoundingClientRect();
+							s.pointer.set(
+								((event.clientX - rect.left) / rect.width) * 2 - 1,
+								-((event.clientY - rect.top) / rect.height) * 2 + 1,
+							);
+							s.raycaster.setFromCamera(s.pointer, s.camera);
+						},
+					});
 				}}
 				camera={{ position: [0, 5, 10], fov: 50 }}
 			>
 				<Suspense fallback={null}>
 					<Environment preset="sunset" />
+					<directionalLight
+						position={[-6, 3, -4]}
+						intensity={1.4}
+						color="#9fe8ff"
+					/>
 					<ResponsiveContainer>
-						<ParallaxGroup ref={containerRef}>
-							<BobblingObject amplitude={0.1} frequency={0.2} phase={0}>
+						<ParallaxGroup scrollRef={containerRef}>
+							<Ripples bus={bus} reduceMotion={reduceMotion} />
+							<FloatingRig bus={bus} reduceMotion={reduceMotion}>
 								<IceBerg
 									baseRotation={[0, (45 * Math.PI) / 180, (15 * Math.PI) / 180]}
 								/>
-								<PudgyPenguin position={[0.5, 2.5, 0.5]} />
-							</BobblingObject>
+								<PudgyPenguin
+									position={[0.5, 2.5, 0.5]}
+									bus={bus}
+									reduceMotion={reduceMotion}
+								/>
+							</FloatingRig>
+							{!reduceMotion && (
+								<Sparkles
+									count={40}
+									scale={[10, 5, 8]}
+									position={[0, 2.5, 0]}
+									size={2.2}
+									speed={0.25}
+									opacity={0.7}
+									color="#e6f3ff"
+								/>
+							)}
 						</ParallaxGroup>
 					</ResponsiveContainer>
 				</Suspense>
 			</Canvas>
-		</main>
+		</div>
 	);
 }

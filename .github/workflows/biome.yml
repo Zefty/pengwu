@@ -16,10 +16,10 @@ jobs:
         with:
           persist-credentials: false
 
+      # No `version` input: setup-biome reads the pinned version from the
+      # lockfile, so CI matches local and never jumps to a brand-new release.
       - name: Setup Biome
         uses: biomejs/setup-biome@v2.6.0
-        with:
-          version: latest
 
       - name: Run Biome
         run: biome ci

@@ -1,6 +1,6 @@
 import { useFrame, useThree } from "@react-three/fiber";
 import { useRef } from "react";
-import * as THREE from "three";
+import type * as THREE from "three";
 
 export function ResponsiveContainer({
 	children,
@@ -8,8 +8,8 @@ export function ResponsiveContainer({
 	children?: React.ReactNode;
 }) {
 	const { size } = useThree();
-	let scale = 0.65;
-	let position = [0, -0.25, 0] as [number, number, number];
+	let scale = 0.6;
+	let position = [0, -0.9, 0] as [number, number, number];
 
 	if (size.width >= 1920) {
 		scale = 1;
@@ -20,6 +20,9 @@ export function ResponsiveContainer({
 	} else if (size.width >= 1024) {
 		scale = 0.75;
 		position = [3, 0, 0];
+	} else if (size.width >= 768) {
+		scale = 0.7;
+		position = [1.5, -0.6, 0];
 	}
 	return (
 		<group scale={scale} position={position}>
@@ -28,98 +31,85 @@ export function ResponsiveContainer({
 	);
 }
 
-export function MouseRotatingObject({
-	baseRotation = [0, 0, 0],
-	position = [0, 0, 0],
+/** Lifts the scene as the page scrolls so the iceberg drifts out of view. */
+export function ParallaxGroup({
+	scrollRef,
+	strength = 0.012,
 	children,
 }: {
-	baseRotation?: [number, number, number];
-	position?: [number, number, number];
-	children?: React.ReactNode;
+	scrollRef: React.RefObject<HTMLDivElement | null>;
+	strength?: number;
+	children: React.ReactNode;
+}) {
+	const ref = useRef<THREE.Group>(null);
+
+	useFrame(() => {
+		if (!scrollRef.current || !ref.current) return;
+		ref.current.position.y = scrollRef.current.scrollTop * strength;
+	});
+
+	return <group ref={ref}>{children}</group>;
+}
+
+/**
+ * Shared physics for the floating iceberg: a damped spring the penguin can
+ * "kick" when it lands, so the berg dips and rocks under its weight.
+ */
+export type FloatBus = {
+	y: number;
+	vy: number;
+	tilt: number;
+	vTilt: number;
+	splashAt: number;
+	kick: (strength: number, now: number) => void;
+};
+
+export function createFloatBus(): FloatBus {
+	return {
+		y: 0,
+		vy: 0,
+		tilt: 0,
+		vTilt: 0,
+		splashAt: -100,
+		kick(strength, now) {
+			this.vy -= 0.9 * strength;
+			this.vTilt += 0.35 * strength;
+			this.splashAt = now;
+		},
+	};
+}
+
+export function FloatingRig({
+	bus,
+	reduceMotion,
+	children,
+}: {
+	bus: FloatBus;
+	reduceMotion: boolean;
+	children: React.ReactNode;
 }) {
 	const ref = useRef<THREE.Group>(null);
 
 	useFrame((state, delta) => {
 		if (!ref.current) return;
-
-		const targetX = baseRotation[0] - state.pointer.y * Math.PI * 0.05;
-		const targetY = baseRotation[1] + state.pointer.x * Math.PI * 0.05;
-		const targetZ = baseRotation[2] - state.pointer.x * Math.PI * 0.01;
-
-		const smoothing = 1 - Math.exp(-8 * delta);
-
-		ref.current.rotation.y = THREE.MathUtils.lerp(
-			ref.current.rotation.y,
-			targetY,
-			smoothing,
-		);
-
-		ref.current.rotation.x = THREE.MathUtils.lerp(
-			ref.current.rotation.x,
-			targetX,
-			smoothing,
-		);
-
-		ref.current.rotation.z = THREE.MathUtils.lerp(
-			ref.current.rotation.z,
-			targetZ,
-			smoothing,
-		);
-	});
-
-	return (
-		<group ref={ref} position={position}>
-			{children}
-		</group>
-	);
-}
-
-export function ParallaxGroup({
-	ref,
-	strength = 0.015,
-	children,
-}: {
-	ref: React.RefObject<HTMLDivElement | null>;
-	strength?: number;
-	children: React.ReactNode;
-}) {
-	const internalRef = useRef<THREE.Group>(null);
-
-	useFrame(() => {
-		if (!ref.current || !internalRef.current) return;
-		internalRef.current.position.y = ref.current.scrollTop * strength;
-	});
-
-	return <group ref={internalRef}>{children}</group>;
-}
-
-export function BobblingObject({
-	position = [0, 0, 0],
-	amplitude = 0.5,
-	frequency = 1.0,
-	phase = 0,
-	children,
-}: {
-	position?: [number, number, number];
-	amplitude?: number;
-	frequency?: number;
-	phase?: number;
-	children?: React.ReactNode;
-}) {
-	const ref = useRef<THREE.Group>(null);
-	const baseY = position[1];
-
-	useFrame((state) => {
+		const dt = Math.min(delta, 1 / 30);
 		const t = state.clock.getElapsedTime();
-		if (!ref.current) return;
 
+		// Damped springs back to rest (stiffness k, damping c).
+		const k = 38;
+		const c = 5.5;
+		bus.vy += (-k * bus.y - c * bus.vy) * dt;
+		bus.y += bus.vy * dt;
+		bus.vTilt += (-k * bus.tilt - c * bus.vTilt) * dt;
+		bus.tilt += bus.vTilt * dt;
+
+		const idle = reduceMotion ? 0 : 1;
 		ref.current.position.y =
-			baseY + Math.sin(t * 2 * Math.PI * frequency + phase) * amplitude;
+			Math.sin(t * Math.PI * 2 * 0.18) * 0.1 * idle + bus.y * 0.25;
+		ref.current.rotation.x = Math.sin(t * 0.8) * 0.025 * idle + bus.tilt * 0.12;
+		ref.current.rotation.z =
+			Math.sin(t * 0.6 + 1.2) * 0.03 * idle - bus.tilt * 0.08;
 	});
 
-	return (
-		<group ref={ref} position={position}>
-			{children}
-		</group>
-	);
+	return <group ref={ref}>{children}</group>;
 }

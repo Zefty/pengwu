@@ -22,12 +22,26 @@ export const Route = createRootRouteWithContext<RouterContext>()({
 				content: "width=device-width, initial-scale=1",
 			},
 			{
-				title: "pengwu",
+				title: "Jaime Wu | Fullstack Software Engineer",
 			},
 			{
 				name: "description",
-				content: "Jaime's personal portfolio",
+				content:
+					"Jaime Wu is a fullstack software engineer working with TypeScript and .NET. Follow a penguin through projects and experience.",
 			},
+			{ name: "theme-color", content: "#141a36" },
+			{
+				property: "og:title",
+				content: "Jaime Wu | Fullstack Software Engineer",
+			},
+			{
+				property: "og:description",
+				content:
+					"Waddling through code, one line at a time, in the world of TypeScript & .NET.",
+			},
+			{ property: "og:type", content: "website" },
+			{ property: "og:image", content: "/pengwu.jpg" },
+			{ name: "twitter:card", content: "summary_large_image" },
 		],
 		links: [
 			{
@@ -36,9 +50,13 @@ export const Route = createRootRouteWithContext<RouterContext>()({
 			},
 			{
 				rel: "icon",
-				href: "/favicon.ico",
-				sizes: "any",
+				href: "/icons/icon-32.png",
+				type: "image/png",
+				sizes: "32x32",
 			},
+			{ rel: "apple-touch-icon", href: "/icons/icon-192.png" },
+			{ rel: "manifest", href: "/manifest.json" },
+			{ rel: "preload", href: "/pengwu/sprite.png", as: "image" },
 		],
 	}),
 	shellComponent: RootDocument,

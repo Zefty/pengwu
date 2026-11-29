@@ -1,205 +1,195 @@
-import { IconExternalLink } from "@tabler/icons-react";
-import AutoScroll from "embla-carousel-auto-scroll";
-import { useEffect, useState } from "react";
+import { IconArrowUpRight, IconBrandGithubFilled } from "@tabler/icons-react";
+import { motion } from "motion/react";
+import { useScrollContainer } from "../lib/scroll";
 import { cn } from "../lib/utils";
-import { ALink } from "./ALink";
-import { Badge } from "./ui/badge";
-import { Button } from "./ui/button";
-import { Card, CardContent } from "./ui/card";
-import {
-	Carousel,
-	CarouselContent,
-	CarouselItem,
-	CarouselNext,
-	CarouselPrevious,
-	useCarousel,
-} from "./ui/carousel";
 
-const projects = [
+type Project = {
+	title: string;
+	description: string;
+	technologies: string[];
+	link: string;
+	source?: string;
+	img: string;
+	fit?: "cover" | "contain";
+	span: string;
+};
+
+const projects: Project[] = [
 	{
 		title: "gettinghired",
 		description:
 			"An inbox-powered job application tracker for helping you get hired!",
 		technologies: [
 			"Next.js",
-			"Typescript",
-			"Shadcn",
-			"TailwindCss",
+			"TypeScript",
+			"shadcn/ui",
+			"Tailwind CSS",
 			"Drizzle",
-			"Trpc",
+			"tRPC",
 			"Postgres",
 		],
 		link: "https://gettinghired.vercel.app/",
-		source: "https://gettinghired.vercel.app/",
-		img: "gettinghired.png",
+		img: "/gettinghired.png",
+		span: "md:col-span-7",
 	},
 	{
 		title: "pengwu",
 		description: "My personal portfolio website, the one you're looking at!",
-		technologies: ["Tanstack Start", "Three.js", "Shadcn", "TailwindCss"],
+		technologies: ["TanStack Start", "Three.js", "shadcn/ui", "Tailwind CSS"],
 		link: "https://pengwu.vercel.app/",
 		source: "https://github.com/Zefty/pengwu",
-		img: "pengwu.png",
+		img: "/pengwu.jpg",
+		span: "md:col-span-5",
 	},
 	{
 		title: "bpdiary",
 		description:
-			"This is a simple and user-friendly hobby project designed to help you keep tabs on your blood pressure without hassle.",
+			"A simple, friendly hobby project that helps you keep tabs on your blood pressure without the hassle.",
 		technologies: [
 			"Next.js",
-			"Typescript",
-			"Shadcn",
-			"TailwindCss",
+			"TypeScript",
+			"shadcn/ui",
+			"Tailwind CSS",
 			"Drizzle",
-			"Trpc",
+			"tRPC",
 			"Postgres",
 		],
 		link: "https://bpdiary.vercel.app/",
 		source: "https://github.com/Zefty/bpdiary",
-		img: "bpdiary.png",
+		img: "/bpdiary.png",
+		span: "md:col-span-5",
 	},
 	{
 		title: "dev-notes",
 		description:
-			"Take quick, powerful dev notes — right from your VS Code sidebar.",
-		technologies: ["Typescript"],
+			"Take quick, powerful dev notes right from your VS Code sidebar.",
+		technologies: ["TypeScript"],
 		link: "https://github.com/Zefty/dev-notes",
-		source: "https://github.com/Zefty/dev-notes",
-		img: "devnotes.svg",
+		img: "/devnotes.svg",
+		fit: "contain",
+		span: "md:col-span-7",
 	},
 ];
 
 export function ProjectsShowcase() {
 	return (
-		<Carousel
-			plugins={[
-				AutoScroll({
-					stopOnInteraction: false,
-					speed: 0.5,
-				}),
-			]}
-			opts={{
-				align: "start",
-				loop: true,
+		<div className="grid grid-cols-1 gap-5 md:grid-cols-12">
+			{projects.map((project, i) => (
+				<ProjectCard key={project.title} project={project} index={i} />
+			))}
+		</div>
+	);
+}
+
+function ProjectCard({ project, index }: { project: Project; index: number }) {
+	const containerRef = useScrollContainer();
+	const isGithubOnly = project.link.startsWith("https://github.com/");
+
+	return (
+		<motion.article
+			initial={{ opacity: 0, transform: "translateY(24px)" }}
+			whileInView={{ opacity: 1, transform: "translateY(0px)" }}
+			viewport={{ root: containerRef, once: true, amount: 0.25 }}
+			transition={{
+				duration: 0.6,
+				delay: (index % 2) * 0.08,
+				ease: [0.23, 1, 0.32, 1],
 			}}
-			className="w-full"
+			onPointerMove={(e) => {
+				const rect = e.currentTarget.getBoundingClientRect();
+				e.currentTarget.style.setProperty("--x", `${e.clientX - rect.left}px`);
+				e.currentTarget.style.setProperty("--y", `${e.clientY - rect.top}px`);
+			}}
+			className={cn(
+				"glass group relative flex flex-col rounded-[1.75rem] p-2",
+				project.span,
+			)}
 		>
-			<CarouselContent>
-				{projects.map((project) => (
-					<CarouselItem
-						key={project.title}
-						className="md:basis-1/2 lg:basis-1/3"
-					>
-						<div className="p-2 h-full">
-							<Card className="bg-transparent py-0 h-128">
-								<CardContent className="flex flex-col aspect-square px-0 h-full">
-									<img
-										src={project.img}
-										alt={project.img}
-										className="bg-muted/50 aspect-video w-full object-cover object-left dark:brightness-[0.85]"
-									/>
-									<div className="flex flex-col p-6 gap-4 h-full">
-										<div className="flex gap-1">
-											<ALink
-												className="flex-row gap-1 text-2xl font-bold"
-												href={project.link}
-												target="_blank"
-											>
-												{project.title}
-												<IconExternalLink className="self-start size-4" />
-											</ALink>
-										</div>
-										<p className="font-semibold">{project.description}</p>
-										<div className="mt-auto flex flex-wrap gap-2">
-											{project.technologies.map((tech) => (
-												<Badge
-													key={tech}
-													variant="secondary"
-													className="rounded-full md:text-sm p-3"
-												>
-													{tech}
-												</Badge>
-											))}
-										</div>
-									</div>
-								</CardContent>
-							</Card>
-						</div>
-					</CarouselItem>
-				))}
-			</CarouselContent>
-			<CarouselControls />
-		</Carousel>
-	);
-}
-
-function CarouselControls() {
-	const { api } = useCarousel();
-	const [autoscroll, setAutoscroll] = useState(false);
-	const autoScroll = api?.plugins()?.autoScroll;
-
-	useEffect(() => {
-		if (!autoScroll) return;
-		setAutoscroll(autoScroll.isPlaying());
-	}, [autoScroll]);
-
-	if (!autoScroll) return;
-
-	const autoscrollHandler = () => {
-		if (autoScroll.isPlaying()) {
-			autoScroll.stop();
-			setAutoscroll(false);
-		} else {
-			autoScroll.play();
-			setAutoscroll(true);
-		}
-	};
-	return (
-		<>
-			<CarouselPrevious
-				disabled={autoscroll}
-				overrideDefaultPosition
-				size="icon-lg"
-				className="translate-y-1/2"
+			{/* Cursor spotlight */}
+			<div
+				aria-hidden
+				className="pointer-events-none absolute inset-0 rounded-[inherit] opacity-0 transition-opacity duration-300 group-hover:opacity-100"
+				style={{
+					background:
+						"radial-gradient(420px circle at var(--x) var(--y), oklch(0.87 0.15 88 / 0.1), transparent 45%)",
+				}}
 			/>
-			<CarouselNext
-				disabled={autoscroll}
-				overrideDefaultPosition
-				size="icon-lg"
-				className="translate-x-[125%] translate-y-1/2"
-			/>
-			<CarouselAutoscroll
-				size="lg"
-				className="translate-x-[175%] translate-y-1/2"
-				autoscroll={autoscroll}
-				setAutoscroll={autoscrollHandler}
-			/>
-		</>
-	);
-}
 
-function CarouselAutoscroll({
-	className,
-	autoscroll,
-	setAutoscroll,
-	variant = "outline",
-	size = "default",
-	...props
-}: React.ComponentProps<typeof Button> & {
-	autoscroll: boolean;
-	setAutoscroll: () => void;
-}) {
-	return (
-		<Button
-			data-slot="carousel-autoscroll"
-			variant={variant}
-			size={size}
-			className={cn("w-20 rounded-full absolute touch-manipulation", className)}
-			onClick={setAutoscroll}
-			{...props}
-		>
-			{autoscroll ? "Stop" : "Start"}
-			<span className="sr-only">Autoscroll</span>
-		</Button>
+			<div
+				className={cn(
+					"relative aspect-[16/10] overflow-hidden rounded-[1.25rem] ring-1 ring-white/10",
+					project.fit === "contain"
+						? "grid place-items-center bg-[radial-gradient(circle_at_30%_20%,oklch(0.36_0.07_262),oklch(0.2_0.04_266)_70%)]"
+						: "bg-ink-900",
+				)}
+			>
+				<img
+					src={project.img}
+					alt={`Screenshot of ${project.title}`}
+					loading="lazy"
+					decoding="async"
+					className={cn(
+						"transition-transform duration-700 ease-out-strong group-hover:scale-[1.03]",
+						project.fit === "contain"
+							? "size-2/5 object-contain opacity-80"
+							: "size-full object-cover object-top-left",
+					)}
+				/>
+			</div>
+
+			<div className="flex flex-1 flex-col gap-3 p-4 pt-5 md:p-6">
+				<div className="flex items-start justify-between gap-4">
+					<h3 className="text-2xl font-bold tracking-tight">
+						<a
+							href={project.link}
+							target="_blank"
+							rel="noopener noreferrer"
+							className="outline-none after:absolute after:inset-0 after:rounded-[1.75rem] focus-visible:after:outline-2 focus-visible:after:outline-beak"
+						>
+							{project.title}
+						</a>
+					</h3>
+					<div className="relative z-10 flex items-center gap-2">
+						{project.source && (
+							<a
+								href={project.source}
+								target="_blank"
+								rel="noopener noreferrer"
+								aria-label={`${project.title} source code`}
+								className="pressable grid size-10 place-items-center rounded-full bg-white/6 text-frost ring-1 ring-white/10 transition-colors duration-200 hover:text-ice"
+							>
+								<IconBrandGithubFilled className="size-5" />
+							</a>
+						)}
+						<span
+							aria-hidden
+							className="grid size-10 place-items-center rounded-full bg-white/6 text-frost ring-1 ring-white/10 transition-colors duration-200 group-hover:bg-beak group-hover:text-primary-foreground"
+						>
+							{isGithubOnly ? (
+								<IconBrandGithubFilled className="size-5" />
+							) : (
+								<IconArrowUpRight
+									className="size-5 transition-transform duration-300 ease-out-strong group-hover:translate-x-0.5 group-hover:-translate-y-0.5"
+									stroke={2.25}
+								/>
+							)}
+						</span>
+					</div>
+				</div>
+				<p className="max-w-[48ch] text-pretty text-frost">
+					{project.description}
+				</p>
+				<ul className="mt-auto flex flex-wrap gap-2 pt-3">
+					{project.technologies.map((tech) => (
+						<li
+							key={tech}
+							className="rounded-full bg-white/6 px-3 py-1 text-sm font-medium text-frost ring-1 ring-white/10"
+						>
+							{tech}
+						</li>
+					))}
+				</ul>
+			</div>
+		</motion.article>
 	);
 }
