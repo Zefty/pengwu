@@ -1,10 +1,11 @@
 import { Html, useCursor, useGLTF } from "@react-three/drei";
-import { type ThreeEvent, useFrame } from "@react-three/fiber";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { type ThreeEvent, useFrame, useThree } from "@react-three/fiber";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import * as THREE from "three";
 import { useIntroDone } from "@/client/lib/intro";
 import { penguinBus } from "@/client/lib/penguinBus";
 import type { FloatBus } from "./Utils";
+import { computeFootprint, type Footprint, type WaterLevel } from "./Water";
 
 const MESSAGES = [
 	"Noot noot!",
@@ -51,6 +52,12 @@ export function PudgyPenguin({
 	const [bubble, setBubble] = useState({ id: 0, text: "", open: false });
 	const introDone = useIntroDone();
 	useCursor(hovered);
+	// Html would otherwise mount into the event source (the scroll viewport)
+	// and stay pinned on screen; keep it next to the canvas so it scrolls away.
+	const gl = useThree((s) => s.gl);
+	const [bubblePortal] = useState(() => ({
+		current: gl.domElement.parentElement as HTMLElement,
+	}));
 
 	const say = (text: string, ms = 2400) => {
 		clearTimeout(bubbleTimer.current);
@@ -194,6 +201,7 @@ export function PudgyPenguin({
 				</group>
 			</group>
 			<Html
+				portal={bubblePortal}
 				position={[0.3, 0.8, 0]}
 				style={{ pointerEvents: "none" }}
 				zIndexRange={[5, 0]}
@@ -224,95 +232,135 @@ function SpeechBubble({
 	);
 }
 
-export function IceBerg({
-	baseRotation = [0, 0, 0],
-}: {
-	baseRotation?: [number, number, number];
-}) {
-	const gltf = useGLTF("/iceberg/iceberg.gltf");
-	return (
-		<group rotation={baseRotation}>
-			<primitive object={gltf.scene} scale={0.2} />
-		</group>
-	);
-}
+/** Material name of the translucent "sea" disc baked into the model. */
+const MODEL_WATER_MATERIAL = "blinn3SG.004";
 
 /**
- * Flat ring of water around the iceberg: slow idle ripples lapping outwards,
- * plus a bigger splash ring whenever the penguin lands.
+ * Ice that sinks into the sea: below the waterline it turns aqua and then
+ * fades into the deep, so the berg reads as floating rather than hovering.
  */
-export function Ripples({
-	bus,
-	y = 0.5,
-	inner = 3.5,
-	outer = 9,
-	reduceMotion,
-}: {
-	bus: FloatBus;
-	y?: number;
-	inner?: number;
-	outer?: number;
-	reduceMotion: boolean;
-}) {
-	const material = useMemo(
-		() =>
-			new THREE.ShaderMaterial({
-				transparent: true,
-				depthWrite: false,
-				side: THREE.DoubleSide,
-				uniforms: {
-					uTime: { value: 0 },
-					uSplash: { value: 100 },
-					uInner: { value: inner },
-					uOuter: { value: outer },
-				},
-				vertexShader: /* glsl */ `
-					varying vec2 vPos;
-					void main() {
-						vPos = position.xy;
-						gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-					}
-				`,
-				fragmentShader: /* glsl */ `
-					uniform float uTime;
-					uniform float uSplash;
-					uniform float uInner;
-					uniform float uOuter;
-					varying vec2 vPos;
-					float ring(float r, float center, float width) {
-						float d = (r - center) / width;
-						return exp(-d * d);
-					}
-					void main() {
-						float r = length(vPos);
-						float span = uOuter - uInner;
-						float a = 0.0;
-						for (int i = 0; i < 3; i++) {
-							float phase = fract(uTime * 0.12 + float(i) / 3.0);
-							a += ring(r, uInner + phase * span, 0.1 + phase * 0.12) * pow(1.0 - phase, 1.6) * 0.13;
-						}
-						float s = clamp(uSplash / 1.6, 0.0, 1.0);
-						a += ring(r, uInner + s * span * 0.75, 0.16 + s * 0.2) * pow(1.0 - s, 1.4) * 0.55;
-						a += ring(r, uInner + s * span * 0.45, 0.1 + s * 0.15) * pow(1.0 - s, 2.0) * 0.35;
-						float fade = smoothstep(uInner * 0.97, uInner * 1.05, r) * (1.0 - smoothstep(uOuter * 0.7, uOuter, r));
-						gl_FragColor = vec4(0.86, 0.93, 1.0, a * fade);
-					}
-				`,
-			}),
-		[inner, outer],
-	);
-
-	useFrame((state) => {
-		const t = state.clock.getElapsedTime();
-		material.uniforms.uTime.value = reduceMotion ? 0 : t;
-		material.uniforms.uSplash.value = t - bus.splashAt;
+function createIceMaterial(level: WaterLevel) {
+	const material = new THREE.MeshStandardMaterial({
+		color: new THREE.Color(0.9, 0.94, 1),
+		roughness: 0.55,
+		emissive: new THREE.Color(0.06, 0.09, 0.18),
 	});
+	material.userData.ice = true;
+	material.onBeforeCompile = (shader) => {
+		shader.uniforms.uWaterY = level.y;
+		shader.uniforms.uWaterFade = level.fade;
+		shader.uniforms.uWaterTime = level.time;
+		shader.vertexShader = shader.vertexShader
+			.replace(
+				"#include <common>",
+				"#include <common>\nvarying vec3 vWaterWorld;",
+			)
+			.replace(
+				"#include <project_vertex>",
+				"#include <project_vertex>\nvWaterWorld = (modelMatrix * vec4(transformed, 1.0)).xyz;",
+			);
+		shader.fragmentShader = shader.fragmentShader
+			.replace(
+				"#include <common>",
+				"#include <common>\nuniform float uWaterY;\nuniform float uWaterFade;\nuniform float uWaterTime;\nvarying vec3 vWaterWorld;",
+			)
+			.replace(
+				"#include <dithering_fragment>",
+				`#include <dithering_fragment>
+				float underwater = uWaterY - vWaterWorld.y;
+				if (underwater > -0.02 * uWaterFade) {
+					// Light rippling across the ice just below the surface.
+					float ripple = sin(vWaterWorld.x * 7.0 / uWaterFade + uWaterTime * 1.3)
+						* sin(vWaterWorld.z * 6.0 / uWaterFade - uWaterTime * 0.9);
+					vec3 shallow = gl_FragColor.rgb * vec3(0.3, 0.56, 0.76)
+						+ vec3(0.07, 0.15, 0.2) * ripple * ripple;
+					float k = smoothstep(-0.02 * uWaterFade, uWaterFade, underwater);
+					gl_FragColor.rgb = mix(gl_FragColor.rgb, shallow, smoothstep(-0.02, 0.06, underwater / uWaterFade));
+					gl_FragColor.rgb = mix(gl_FragColor.rgb, vec3(0.07, 0.09, 0.21), k * k * (3.0 - 2.0 * k));
+				}`,
+			);
+	};
+	return material;
+}
+
+export function IceBerg({
+	baseRotation = [0, 0, 0],
+	waterY,
+	level,
+	onFootprint,
+}: {
+	baseRotation?: [number, number, number];
+	/** height of the sea in the parent's space */
+	waterY: number;
+	level: WaterLevel;
+	onFootprint: (footprint: Footprint | null) => void;
+}) {
+	const gltf = useGLTF("/iceberg/iceberg.gltf");
+	const ref = useRef<THREE.Group>(null);
+
+	// biome-ignore lint/correctness/useExhaustiveDependencies: computed once per model; the callback is a state setter
+	useLayoutEffect(() => {
+		const group = ref.current;
+		const space = group?.parent;
+		if (!group || !space) return;
+
+		// The model ships with a disc of water around the berg; the scene
+		// draws its own sea, so hide that disc and swap in the sinking ice.
+		const ice: THREE.Mesh[] = [];
+		gltf.scene.traverse((object) => {
+			if (!(object instanceof THREE.Mesh)) return;
+			if (object.userData.water) return;
+			if (object.material.name === MODEL_WATER_MATERIAL) {
+				object.visible = false;
+				object.userData.water = true;
+				return;
+			}
+			const previous = object.material as THREE.Material;
+			object.material = createIceMaterial(level);
+			if (previous.userData.ice) previous.dispose();
+			ice.push(object);
+		});
+
+		// Small floes in the model sit above sea level; settle them so most
+		// of each one is underwater, like real ice.
+		space.updateWorldMatrix(true, false);
+		const toSpace = space.matrixWorld.clone().invert();
+		const main = ice.reduce((a, b) =>
+			b.geometry.getAttribute("position").count >
+			a.geometry.getAttribute("position").count
+				? b
+				: a,
+		);
+		for (const mesh of ice) {
+			if (mesh === main || mesh.userData.settled || !mesh.parent) continue;
+			mesh.updateWorldMatrix(true, false);
+			const box = new THREE.Box3().setFromBufferAttribute(
+				mesh.geometry.getAttribute("position") as THREE.BufferAttribute,
+			);
+			box.applyMatrix4(
+				new THREE.Matrix4().multiplyMatrices(toSpace, mesh.matrixWorld),
+			);
+			const height = box.max.y - box.min.y;
+			const dy = waterY + height * 0.3 - box.max.y;
+			// Convert the vertical shift into the mesh's parent space.
+			const parentToSpace = new THREE.Matrix4().multiplyMatrices(
+				toSpace,
+				mesh.parent.matrixWorld,
+			);
+			const inverse = parentToSpace.clone().invert();
+			const from = new THREE.Vector3().applyMatrix4(inverse);
+			const to = new THREE.Vector3(0, dy, 0).applyMatrix4(inverse);
+			mesh.position.add(to.sub(from));
+			mesh.userData.settled = true;
+		}
+
+		onFootprint(computeFootprint(group, space, waterY));
+	}, [gltf, waterY]);
 
 	return (
-		<mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, y, 0]} renderOrder={2}>
-			<planeGeometry args={[outer * 2, outer * 2, 1, 1]} />
-			<primitive object={material} attach="material" />
-		</mesh>
+		<group ref={ref} rotation={baseRotation}>
+			<primitive object={gltf.scene} scale={0.2} />
+		</group>
 	);
 }
 

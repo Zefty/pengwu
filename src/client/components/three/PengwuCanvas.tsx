@@ -2,8 +2,19 @@ import { Environment, Sparkles } from "@react-three/drei";
 import { Canvas } from "@react-three/fiber";
 import { useInView, useReducedMotion } from "motion/react";
 import { Suspense, useRef, useState } from "react";
-import { IceBerg, PudgyPenguin, Ripples } from "./Assets";
-import { createFloatBus, FitToSlot, FloatingRig, ParallaxGroup } from "./Utils";
+import { IceBerg, PudgyPenguin } from "./Assets";
+import { createFloatBus, FitToSlot, FloatingRig } from "./Utils";
+import { createWaterLevel, type Footprint, Water } from "./Water";
+
+// Sea level in scene units, and the point behind the berg that the
+// background's horizon passes through, so the iceberg floats in its sea.
+const WATER_Y = 1.0;
+const WATER_OUTER = 5;
+const HORIZON_POINT: [number, number, number] = [
+	0,
+	WATER_Y,
+	-WATER_OUTER * 0.7,
+];
 
 export function PengwuCanvas({
 	containerRef,
@@ -15,6 +26,8 @@ export function PengwuCanvas({
 }) {
 	const wrapperRef = useRef<HTMLDivElement>(null);
 	const [bus] = useState(createFloatBus);
+	const [footprint, setFootprint] = useState<Footprint | null>(null);
+	const [level] = useState(createWaterLevel);
 	const reduceMotion = useReducedMotion() ?? false;
 	// Stop rendering entirely once the hero is scrolled out of view.
 	const inView = useInView(wrapperRef, { root: containerRef, margin: "0px" });
@@ -49,31 +62,41 @@ export function PengwuCanvas({
 						intensity={1.4}
 						color="#9fe8ff"
 					/>
-					<FitToSlot slotId={slotId}>
-						<ParallaxGroup scrollRef={containerRef}>
-							<Ripples bus={bus} reduceMotion={reduceMotion} />
-							<FloatingRig bus={bus} reduceMotion={reduceMotion}>
-								<IceBerg
-									baseRotation={[0, (45 * Math.PI) / 180, (15 * Math.PI) / 180]}
-								/>
-								<PudgyPenguin
-									position={[0.5, 2.5, 0.5]}
-									bus={bus}
-									reduceMotion={reduceMotion}
-								/>
-							</FloatingRig>
-							{!reduceMotion && (
-								<Sparkles
-									count={40}
-									scale={[10, 5, 8]}
-									position={[0, 2.5, 0]}
-									size={2.2}
-									speed={0.25}
-									opacity={0.7}
-									color="#e6f3ff"
-								/>
-							)}
-						</ParallaxGroup>
+					<FitToSlot slotId={slotId} horizonPoint={HORIZON_POINT}>
+						{footprint && (
+							<Water
+								footprint={footprint}
+								level={level}
+								bus={bus}
+								reduceMotion={reduceMotion}
+								y={WATER_Y}
+								outer={WATER_OUTER}
+							/>
+						)}
+						<FloatingRig bus={bus} reduceMotion={reduceMotion}>
+							<IceBerg
+								baseRotation={[0, (45 * Math.PI) / 180, (15 * Math.PI) / 180]}
+								waterY={WATER_Y}
+								level={level}
+								onFootprint={setFootprint}
+							/>
+							<PudgyPenguin
+								position={[0.5, 2.5, 0.5]}
+								bus={bus}
+								reduceMotion={reduceMotion}
+							/>
+						</FloatingRig>
+						{!reduceMotion && (
+							<Sparkles
+								count={40}
+								scale={[10, 5, 8]}
+								position={[0, 2.5, 0]}
+								size={2.2}
+								speed={0.25}
+								opacity={0.7}
+								color="#e6f3ff"
+							/>
+						)}
 					</FitToSlot>
 				</Suspense>
 			</Canvas>

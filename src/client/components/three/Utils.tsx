@@ -1,13 +1,14 @@
 import { useFrame, useThree } from "@react-three/fiber";
 import { useEffect, useRef } from "react";
 import * as THREE from "three";
+import { setHorizonOffset } from "@/client/lib/horizon";
 
 // Size of the iceberg + penguin as seen by the camera at scale 1 (world
 // units), and how far its visual centre sits from the group origin.
-const CONTENT_WIDTH = 8.6;
-const CONTENT_HEIGHT = 6.8;
-const CONTENT_OFFSET_RIGHT = 0.5;
-const CONTENT_OFFSET_UP = -0.35;
+const CONTENT_WIDTH = 6.4;
+const CONTENT_HEIGHT = 5.0;
+const CONTENT_OFFSET_RIGHT = 0.3;
+const CONTENT_OFFSET_UP = 0.6;
 
 /**
  * Fits the scene into a DOM element ("slot") that the page layout reserves
@@ -16,9 +17,12 @@ const CONTENT_OFFSET_UP = -0.35;
  */
 export function FitToSlot({
 	slotId,
+	horizonPoint,
 	children,
 }: {
 	slotId: string;
+	/** point (in this group's space) the background horizon should pass through */
+	horizonPoint?: [number, number, number];
 	children?: React.ReactNode;
 }) {
 	const ref = useRef<THREE.Group>(null);
@@ -72,6 +76,14 @@ export function FitToSlot({
 
 			group.position.copy(point);
 			group.scale.setScalar(scale);
+
+			if (horizonPoint) {
+				group.updateMatrixWorld(true);
+				const ndcY = new THREE.Vector3(...horizonPoint)
+					.applyMatrix4(group.matrixWorld)
+					.project(persp).y;
+				setHorizonOffset(c.top + ((1 - ndcY) / 2) * c.height - s.top);
+			}
 		};
 
 		fitToSlot();
@@ -80,28 +92,11 @@ export function FitToSlot({
 		observer.observe(gl.domElement);
 		// The slot can move without resizing (e.g. web fonts reflow the copy).
 		if (slot.parentElement) observer.observe(slot.parentElement);
-		return () => observer.disconnect();
-	}, [slotId, camera, gl, size]);
-
-	return <group ref={ref}>{children}</group>;
-}
-
-/** Lifts the scene as the page scrolls so the iceberg drifts out of view. */
-export function ParallaxGroup({
-	scrollRef,
-	strength = 0.012,
-	children,
-}: {
-	scrollRef: React.RefObject<HTMLDivElement | null>;
-	strength?: number;
-	children: React.ReactNode;
-}) {
-	const ref = useRef<THREE.Group>(null);
-
-	useFrame(() => {
-		if (!scrollRef.current || !ref.current) return;
-		ref.current.position.y = scrollRef.current.scrollTop * strength;
-	});
+		return () => {
+			observer.disconnect();
+			setHorizonOffset(null);
+		};
+	}, [slotId, camera, gl, size, horizonPoint]);
 
 	return <group ref={ref}>{children}</group>;
 }

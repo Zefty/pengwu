@@ -1,6 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { motion, useReducedMotion, type Variants } from "motion/react";
-import { lazy, Suspense, useState } from "react";
+import { lazy, Suspense, useCallback, useState } from "react";
 import { DownloadResume } from "@/client/components/DownloadResume";
 import { PenguinFootprint } from "@/client/components/icons/PenguinFootprint";
 import { MagneticLink } from "@/client/components/MagneticLink";
@@ -9,6 +9,7 @@ import { SectionHeading } from "@/client/components/SectionHeading";
 import { SocialLinks } from "@/client/components/SocialLinks";
 import Timeline from "@/client/components/Timeline";
 import { SceneErrorBoundary } from "@/client/components/three/SceneErrorBoundary";
+import { setHorizonElement } from "@/client/lib/horizon";
 import { useIntroDone } from "@/client/lib/intro";
 import { penguinBus } from "@/client/lib/penguinBus";
 import { scrollToSection, useScrollContainer } from "@/client/lib/scroll";
@@ -78,6 +79,11 @@ function HomeSection() {
 	const containerRef = useScrollContainer();
 	const state = introDone || reduce ? "visible" : "hidden";
 	const [sceneFailed, setSceneFailed] = useState(false);
+	// The background's horizon follows this slot (and the iceberg in it).
+	const horizonRef = useCallback((el: HTMLDivElement | null) => {
+		setHorizonElement(el);
+		return () => setHorizonElement(null);
+	}, []);
 
 	const waddle = (e: React.MouseEvent) => {
 		e.preventDefault();
@@ -128,6 +134,7 @@ function HomeSection() {
 
 				<div
 					id={SCENE_SLOT_ID}
+					ref={horizonRef}
 					aria-hidden
 					className="relative grid h-[34svh] min-h-52 place-items-center sm:h-[40svh] wide:col-start-2 wide:row-span-2 wide:row-start-1 wide:h-[min(66svh,600px)] wide:self-center"
 				>
