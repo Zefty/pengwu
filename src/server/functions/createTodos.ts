@@ -11,7 +11,7 @@ const todoSchema = z.strictObject({
 export const createTodo = createServerFn({
 	method: "POST",
 })
-	.inputValidator(todoSchema.parse)
+	.validator(todoSchema.parse)
 	.middleware([authMiddleware])
 	.handler(async ({ data }) => {
 		return await db.insert(todos).values({ title: data.title }).returning();

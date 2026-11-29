@@ -30,9 +30,13 @@ export const getRouter = async () => {
 		scrollRestoration: true,
 		defaultHashScrollIntoView: { behavior: "smooth" },
 		defaultErrorComponent: (props) => {
+			const error =
+				props.error instanceof Error
+					? props.error
+					: new Error(String(props.error));
 			return (
 				<main className="flex flex-col items-center pt-[calc(100%/6)]">
-					<h1 className="text-3xl font-bold bg-red-500/25 rounded-md p-2 mb-12">{`${props.error.cause} ${props.error.message}`}</h1>
+					<h1 className="text-3xl font-bold bg-red-500/25 rounded-md p-2 mb-12">{`${error.cause ?? "Error"}: ${error.message}`}</h1>
 					<div className="flex gap-6">
 						<Button type="button" onClick={() => props.reset()}>
 							Reload
