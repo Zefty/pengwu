@@ -56,7 +56,16 @@ export function PengwuCanvas({
 				camera={{ position: [0, 5, 10], fov: 50 }}
 			>
 				<Suspense fallback={null}>
-					<Environment preset="sunset" />
+					{/* Dim fill only: at full strength the sunset IBL flattens the
+					    berg into a white blob and swallows the penguin's belly. */}
+					<Environment preset="sunset" environmentIntensity={0.35} />
+					{/* Moonlight key from the moon's side (upper right) for shape. */}
+					<directionalLight
+						position={[6, 7, 4]}
+						intensity={2.2}
+						color="#dce6ff"
+					/>
+					{/* Aurora rim from behind to separate edges from the sea. */}
 					<directionalLight
 						position={[-6, 3, -4]}
 						intensity={1.4}

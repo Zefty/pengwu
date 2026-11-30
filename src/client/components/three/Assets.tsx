@@ -241,9 +241,9 @@ const MODEL_WATER_MATERIAL = "blinn3SG.004";
  */
 function createIceMaterial(level: WaterLevel) {
 	const material = new THREE.MeshStandardMaterial({
-		color: new THREE.Color(0.9, 0.94, 1),
+		color: new THREE.Color(0.82, 0.88, 0.98),
 		roughness: 0.55,
-		emissive: new THREE.Color(0.06, 0.09, 0.18),
+		emissive: new THREE.Color(0.02, 0.035, 0.08),
 	});
 	material.userData.ice = true;
 	material.onBeforeCompile = (shader) => {
