@@ -55,6 +55,9 @@ float fbm2(vec2 p) {
 
 // Aurora: two curtains with a crisp lower hem and vertical rays that fade up.
 vec3 aurora(vec2 p, float h) {
+  // h divides below: once the horizon scrolls off the top it goes negative
+  // and exp() overflows to inf, which paints the screen white.
+  h = max(h, 1.0);
   vec3 col = vec3(0.0);
   for (int k = 0; k < 2; k++) {
     float fk = float(k);
@@ -176,7 +179,7 @@ vec3 sea(vec2 p, float h) {
   col += vec3(0.5, 0.58, 0.95) * exp(-abs(p.x - uMoon.x) / (50.0 + d * 0.9)) * 0.06 * fade;
 
   // Aurora mirrored on the water near the horizon.
-  if (d < 160.0) {
+  if (d < 160.0 && h > 0.0) {
     float wobble = (noise2(vec2(p.x * 0.05, d * 0.35 - uTime * 0.6)) - 0.5) * (2.0 + d * 0.08);
     col += aurora(vec2(p.x + wobble, h - d * 1.4 - 4.0), h) * 0.32 * exp(-d / 60.0);
   }
