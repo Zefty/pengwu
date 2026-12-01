@@ -8,7 +8,7 @@ import { setHorizonOffset } from "@/client/lib/horizon";
 const CONTENT_WIDTH = 6.4;
 const CONTENT_HEIGHT = 4.4;
 const CONTENT_OFFSET_RIGHT = 0.3;
-const CONTENT_OFFSET_UP = 1.15;
+const CONTENT_OFFSET_UP = 1.35;
 
 /**
  * Fits the scene into a DOM element ("slot") that the page layout reserves

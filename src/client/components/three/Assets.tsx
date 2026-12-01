@@ -20,10 +20,12 @@ const MESSAGES = [
 const MODEL_SCALE = 0.7;
 const FOOT_OFFSET = 0.95 * MODEL_SCALE;
 
-// Hop timeline (seconds)
+// Hop timeline (seconds) and peak height (model units). Kept low so the
+// penguin stays clear of the nav with the berg centred near the top.
 const CROUCH = 0.14;
-const AIR = 0.68;
+const AIR = 0.6;
 const SETTLE = 0.5;
+const HOP_HEIGHT = 0.65;
 
 const easeOutCubic = (t: number) => 1 - (1 - t) ** 3;
 const easeInOutCubic = (t: number) =>
@@ -151,7 +153,7 @@ export function PudgyPenguin({
 				sxz += 0.09 * k;
 			} else if (h < CROUCH + AIR) {
 				const k = (h - CROUCH) / AIR;
-				lift = 4 * k * (1 - k) * 1.15;
+				lift = 4 * k * (1 - k) * HOP_HEIGHT;
 				spin = easeInOutCubic(k) * Math.PI * 2;
 				const stretch = Math.max(0, 1 - k * 2.2) * 0.14;
 				sy += stretch;
@@ -176,30 +178,33 @@ export function PudgyPenguin({
 			smoothing,
 		);
 		root.current.scale.setScalar(hoverScale);
-		root.current.position.y = position[1] + lift;
+		root.current.position.y = lift;
 		body.current.rotation.y = spin;
 		body.current.scale.set(sxz, sy, sxz);
 	});
 
 	return (
-		<group ref={root} position={position}>
-			<group ref={look}>
-				{/* pivot at the feet so squash and stretch look grounded */}
-				<group ref={body} position={[0, -FOOT_OFFSET, 0]}>
-					{/* biome-ignore lint/a11y/noStaticElementInteractions: three.js object, not DOM; keyboard users get the same hop from the "Waddle this way" button */}
-					<primitive
-						object={gltf.scene}
-						scale={MODEL_SCALE}
-						position={[0, FOOT_OFFSET, 0]}
-						onClick={onClick}
-						onPointerOver={(e: ThreeEvent<PointerEvent>) => {
-							e.stopPropagation();
-							setHovered(true);
-						}}
-						onPointerOut={() => setHovered(false)}
-					/>
+		<group position={position}>
+			<group ref={root}>
+				<group ref={look}>
+					{/* pivot at the feet so squash and stretch look grounded */}
+					<group ref={body} position={[0, -FOOT_OFFSET, 0]}>
+						{/* biome-ignore lint/a11y/noStaticElementInteractions: three.js object, not DOM; keyboard users get the same hop from the "Waddle this way" button */}
+						<primitive
+							object={gltf.scene}
+							scale={MODEL_SCALE}
+							position={[0, FOOT_OFFSET, 0]}
+							onClick={onClick}
+							onPointerOver={(e: ThreeEvent<PointerEvent>) => {
+								e.stopPropagation();
+								setHovered(true);
+							}}
+							onPointerOut={() => setHovered(false)}
+						/>
+					</group>
 				</group>
 			</group>
+			{/* Outside the hopping group so the bubble stays put and readable. */}
 			<Html
 				portal={bubblePortal}
 				position={[0.3, 0.8, 0]}
