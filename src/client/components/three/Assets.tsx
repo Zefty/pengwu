@@ -23,9 +23,9 @@ const FOOT_OFFSET = 0.95 * MODEL_SCALE;
 // Hop timeline (seconds) and peak height (model units). Kept low so the
 // penguin stays clear of the nav with the berg centred near the top.
 const CROUCH = 0.14;
-const AIR = 0.6;
+const AIR = 0.5;
 const SETTLE = 0.5;
-const HOP_HEIGHT = 0.65;
+const HOP_HEIGHT = 0.35;
 
 const easeOutCubic = (t: number) => 1 - (1 - t) ** 3;
 const easeInOutCubic = (t: number) =>
