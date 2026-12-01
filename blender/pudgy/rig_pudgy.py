@@ -5,8 +5,10 @@ Rig and animate Pengwu, then export the web model.
         --out public/pengwu/pengwu.glb [--blend pudgy_rigged.blend] \
         [--preview /tmp/previews [--clips Walk,Wave]]
 
-pudgy.blend stays the untouched source mesh. This script adds a small
-skeleton (body, head, flippers, feet, eyelids), skins the mesh with weights
+pudgy.blend stays the untouched source mesh. This script cuts the
+flippers free of the body (they're fused along their length, which webs
+the skin when an arm lifts), adds a small skeleton (body, head, arms,
+hands, feet, eyelids), skins the mesh with weights
 measured from its shape, bakes the clips authored in clips.py and exports a
 single GLB. Re-run it after editing the mesh or any clip.
 
@@ -23,6 +25,7 @@ import math
 import sys
 from pathlib import Path
 
+import bmesh
 import bpy
 import numpy as np
 from mathutils import Euler, Vector
@@ -111,8 +114,94 @@ WRIST = 0.45  # where the hand starts, as a fraction of the flipper
 
 
 def flipper_line(sign):
-    """Shoulder and tip of a flipper, measured from the mesh."""
-    return Vector((0.47 * sign, 0, 0.04)), Vector((0.66 * sign, 0, -0.32))
+    """Shoulder and tip of a flipper, measured from the mesh. The shoulder
+    sits at the top of the fin's root, so the arm swings away from the body
+    rather than pivoting around its middle."""
+    return Vector((0.45 * sign, 0, 0.07)), Vector((0.66 * sign, 0, -0.32))
+
+
+# Where each flipper meets the body (left side; mirrored for the right): the
+# fin is fused along this line from the shoulder down, and the body's side
+# bulges outwards as it goes, so the cut follows it at a slant.
+FIN_ROOT = (Vector((0.43, 0, 0.12)), Vector((0.535, 0, -0.40)))
+
+
+def free_flippers(mesh_obj):
+    """Cut each flipper away from the body along its root and cap both
+    openings, so it moves like an arm instead of dragging a web of skin.
+    Marks the flipper's vertices in an int attribute "fin" (+1 left, -1
+    right) for the weights."""
+    bm = bmesh.new()
+    bm.from_mesh(mesh_obj.data)
+    uv = bm.loops.layers.uv.active
+    fin_layer = bm.verts.layers.int.new("fin")
+    seams = []
+    for sign in (1, -1):
+        top, bottom = (Vector((p.x * sign, p.y, p.z)) for p in FIN_ROOT)
+        d = bottom - top
+        normal = Vector((-d.z, 0, d.x)).normalized()
+        if normal.x * sign < 0:
+            normal = -normal
+
+        def near(co, sign=sign):
+            return abs(co.y) < 0.2 and -0.42 < co.z < 0.16 and co.x * sign > 0.3
+
+        def outside(co, top=top, normal=normal):
+            return (co - top).dot(normal) > 0
+
+        faces = [f for f in bm.faces if all(near(v.co) for v in f.verts)]
+        geom = faces + list({e for f in faces for e in f.edges}) + list({v for f in faces for v in f.verts})
+        bmesh.ops.bisect_plane(bm, geom=geom, dist=1e-6, plane_co=top, plane_no=normal)
+        # The fin: faces beyond the cut, connected to its outermost face.
+        start = max(bm.faces, key=lambda f: f.calc_center_median().x * sign)
+        fin, stack = {start}, [start]
+        while stack:
+            for e in stack.pop().edges:
+                for g in e.link_faces:
+                    c = g.calc_center_median()
+                    if g not in fin and outside(c) and near(c):
+                        fin.add(g)
+                        stack.append(g)
+        seam = [e for e in {e for f in fin for e in f.edges} if any(g not in fin for g in e.link_faces)]
+        seams += bmesh.ops.split_edges(bm, edges=seam)["edges"]
+        for f in fin:
+            for v in f.verts:
+                v[fin_layer] = sign
+        print(f"fin {sign:+d}: {len(fin)} faces freed")
+    # Cap the openings on the body and on each flipper in plain body blue,
+    # taken from the middle of his back (averaging the edge UVs would smear
+    # texels from all over the atlas across the cap).
+    back = max(bm.verts, key=lambda v: v.co.y - abs(v.co.z + 0.2) - abs(v.co.x))
+    blue = back.link_loops[0][uv].uv.copy()
+    holes = [e for e in set(seams) if e.is_valid and e.is_boundary]
+    caps = bmesh.ops.holes_fill(bm, edges=holes, sides=0)["faces"]
+    for f in caps:
+        for loop in f.loops:
+            loop[uv].uv = blue
+    # The body's openings get a slight dome (a centre point pushed outwards)
+    # so the underarm rounds off. The arm's own cut is a long, thin loop that
+    # a dome would crumple, so it gets a clean flat fill, flat shaded like
+    # the inside of a flipper.
+    bm.normal_update()
+    body_caps = [f for f in caps if all(v[fin_layer] == 0 for v in f.verts)]
+    arm_caps = [f for f in caps if f not in set(body_caps)]
+    domes = [(f.calc_center_median(), f.normal.copy()) for f in body_caps]
+    poked = bmesh.ops.poke(bm, faces=body_caps)
+    for centre in poked["verts"]:
+        ring = [e.other_vert(centre).co for e in centre.link_edges]
+        radius = sum((c - centre.co).length for c in ring) / len(ring)
+        normal = min(domes, key=lambda d: (d[0] - centre.co).length)[1]
+        centre.co += normal * radius * 0.35
+    for f in poked["faces"]:
+        f.smooth = True
+        for loop in f.loops:
+            loop[uv].uv = blue
+    flat = bmesh.ops.triangulate(bm, faces=arm_caps, quad_method="BEAUTY", ngon_method="BEAUTY")["faces"]
+    for f in flat:
+        f.smooth = False
+    bm.to_mesh(mesh_obj.data)
+    bm.free()
+    mesh_obj.data.update()
 
 
 def build_rig(mesh_obj):
@@ -161,8 +250,10 @@ def build_rig(mesh_obj):
     # Weights, measured from the mesh (see the masks in the docstrings).
     x, y, z = co[:, 0], co[:, 1], co[:, 2]
     ax = np.abs(x)
-    # Flippers: thin plates on each side, from the shoulder down.
-    flip = smoothstep(0.49, 0.58, ax) * (1 - smoothstep(0.14, 0.22, np.abs(y))) * (1 - smoothstep(0.06, 0.14, z))
+    # Flippers: the pieces free_flippers() cut loose, rigid to the arm.
+    fin = np.zeros(len(mesh.vertices), dtype=np.int32)
+    mesh.attributes["fin"].data.foreach_get("value", fin)
+    flip = (fin != 0).astype(np.float32)
     # Feet: the slabs under the body.
     foot = (1 - smoothstep(-0.9, -0.8, z)) * smoothstep(0.03, 0.12, ax)
     # Head: everything above a soft neck.
@@ -170,7 +261,7 @@ def build_rig(mesh_obj):
     weights = {}
     rest = 1 - flip - foot
     for side, sign in (("L", 1), ("R", -1)):
-        on_side = (x * sign > 0).astype(np.float32)
+        on_side = (fin == sign).astype(np.float32)
         # How far along the flipper each vertex is, shoulder 0 to tip 1.
         shoulder, tip = flipper_line(sign)
         axis = np.array(tip - shoulder)
@@ -340,6 +431,7 @@ def main():
     for o in list(bpy.data.objects):
         if o is not mesh_obj:
             bpy.data.objects.remove(o)
+    free_flippers(mesh_obj)
     arm = build_rig(mesh_obj)
     bake_clips(arm)
     export(arm, mesh_obj, Path(args.out).resolve())
