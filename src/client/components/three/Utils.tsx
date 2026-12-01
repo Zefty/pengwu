@@ -6,9 +6,9 @@ import { setHorizonOffset } from "@/client/lib/horizon";
 // Size of the iceberg + penguin as seen by the camera at scale 1 (world
 // units), and how far its visual centre sits from the group origin.
 const CONTENT_WIDTH = 6.4;
-const CONTENT_HEIGHT = 5.0;
+const CONTENT_HEIGHT = 4.4;
 const CONTENT_OFFSET_RIGHT = 0.3;
-const CONTENT_OFFSET_UP = 0.6;
+const CONTENT_OFFSET_UP = 1.15;
 
 /**
  * Fits the scene into a DOM element ("slot") that the page layout reserves

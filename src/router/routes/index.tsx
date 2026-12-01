@@ -103,40 +103,16 @@ function HomeSection() {
 			</SceneErrorBoundary>
 
 			{/*
-			 * Phones: copy, then the iceberg, then the buttons.
-			 * Tablet and up: copy + buttons on the left, iceberg on the right.
-			 * The 3D scene fits itself into #hero-scene, so it never overlaps the copy.
+			 * Centre stage: the iceberg on top, the copy and buttons centred
+			 * beneath it, on every screen size. The 3D scene fits itself into
+			 * #hero-scene, so it never overlaps the copy.
 			 */}
-			<div className="mx-auto grid min-h-[100dvh] w-full max-w-7xl grid-cols-1 content-center gap-y-6 px-6 pt-24 pb-10 wide:grid-cols-2 wide:grid-rows-[auto_auto] wide:gap-x-8 wide:gap-y-10 md:px-12 lg:px-16">
-				<motion.div
-					initial="hidden"
-					animate={state}
-					variants={heroContainer}
-					className="wide:self-end"
-				>
-					<h1 className="text-[2.25rem] leading-[1.05] font-bold tracking-tight sm:text-5xl wide:max-lg:text-[2.5rem] lg:text-5xl xl:text-[3.75rem]">
-						<span className="block">
-							<Words text="Hi, I'm" />
-							<Words text="Jaime Wu." className="text-beak" />
-						</span>
-						<span className="block text-balance">
-							<Words text="A fullstack software engineer." />
-						</span>
-					</h1>
-					<motion.p
-						variants={heroFade}
-						className="mt-5 max-w-[36ch] text-base text-pretty text-frost sm:text-lg wide:mt-6 xl:text-xl"
-					>
-						Waddling through code, one line at a time, in the world of
-						TypeScript & .NET.
-					</motion.p>
-				</motion.div>
-
+			<div className="mx-auto flex min-h-[100dvh] w-full max-w-5xl flex-col items-center justify-center gap-y-6 px-6 pt-24 pb-10 text-center md:px-12 wide:gap-y-7">
 				<div
 					id={SCENE_SLOT_ID}
 					ref={horizonRef}
 					aria-hidden
-					className="relative grid h-[34svh] min-h-52 place-items-center sm:h-[40svh] wide:col-start-2 wide:row-span-2 wide:row-start-1 wide:h-[min(66svh,600px)] wide:self-center"
+					className="relative grid h-[34svh] min-h-52 w-full max-w-3xl place-items-center sm:h-[38svh] wide:h-[min(44svh,440px)]"
 				>
 					{sceneFailed && (
 						<img
@@ -153,7 +129,31 @@ function HomeSection() {
 					initial="hidden"
 					animate={state}
 					variants={heroContainer}
-					className="flex flex-wrap items-center gap-x-4 gap-y-4 sm:gap-x-6 wide:self-start"
+					className="flex flex-col items-center"
+				>
+					<h1 className="text-[2.25rem] leading-[1.05] font-bold tracking-tight text-balance sm:text-5xl lg:text-6xl xl:text-[4.25rem]">
+						<span className="block">
+							<Words text="Hi, I'm" />
+							<Words text="Jaime Wu." className="text-beak" />
+						</span>
+						<span className="block text-balance">
+							<Words text="A fullstack software engineer." />
+						</span>
+					</h1>
+					<motion.p
+						variants={heroFade}
+						className="mt-5 max-w-[40ch] text-base text-pretty text-frost sm:text-lg wide:mt-6 xl:text-xl"
+					>
+						Waddling through code, one line at a time, in the world of
+						TypeScript & .NET.
+					</motion.p>
+				</motion.div>
+
+				<motion.div
+					initial="hidden"
+					animate={state}
+					variants={heroContainer}
+					className="flex flex-wrap items-center justify-center gap-x-4 gap-y-4 sm:gap-x-6"
 				>
 					<motion.div variants={heroFade}>
 						<MagneticLink
