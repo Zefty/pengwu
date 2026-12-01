@@ -56,13 +56,16 @@ SHOULDER_Z = 0.12  # the shoulder's height, just under the neck
 TUCK = 0.006
 TOP_ANGLE = 12.0
 SWEEP = (0.0, 0.15)
-# The arm's outline seen from the side, measured off the original flipper:
-# circles (distance along the arm, half-width) wrapped smoothly. The first
-# sits up inside the body; the widest is ~0.33 across.
-OUTLINE = ((-0.05, 0.1), (0.18, 0.165), (0.56, 0.06))
-FLAT = 0.42  # thickness / width along the flipper
-TIP_ROUND = 0.7  # ... rounder at the tip
-INNER = 0.6  # the inside face is flatter than the outside, like a wing's
+# The arm's outline seen from the side: circles (distance along the arm,
+# half-width) wrapped smoothly. The first sits up inside the body. Sized off
+# the original flipper and a little bigger (that one was fused to the body,
+# which bulked it out); the widest is ~0.36 across.
+OUTLINE = ((-0.05, 0.11), (0.19, 0.18), (0.58, 0.078))
+FLAT = 0.64  # thickness / width along the flipper: a chunky, rounded arm
+ROOT_FLAT = 0.42  # ... flatter where it comes out of the shoulder, so it
+ROOT_END = 0.22  # leaves the body at a graze, thickening by here
+TIP_ROUND = 0.85  # ... rounder at the tip
+INNER = 0.5  # the inside face is flatter than the outside, like a wing's
 # The arm hangs as close as it can with its tip (from CLEAR_FROM along it)
 # CLEARANCE off the belly; above that it presses into the body at rest, like
 # the original flipper's base, and comes away as it lifts.
@@ -80,7 +83,7 @@ WRIST = (0.3, 0.52)
 # Within BLEND of the body's skin the arm is shaded like the skin (its
 # normals ease into the body's), so where it grazes out of the shoulder no
 # outline shows.
-BLEND = 0.05
+BLEND = 0.08
 
 
 @dataclass
@@ -334,9 +337,11 @@ def _ease(e0, e1, x):
 
 
 def _roundness(t):
-    """Thickness / width of the arm's cross-section at distance t: flat along
-    the flipper, rounder at the tip."""
-    return FLAT + (TIP_ROUND - FLAT) * float(_ease(OUTLINE[1][0] + 0.15, OUTLINE[-1][0] + OUTLINE[-1][1], t))
+    """Thickness / width of the arm's cross-section at distance t: ROOT_FLAT
+    where it leaves the shoulder, FLAT along the flipper, rounder at the
+    tip."""
+    k = ROOT_FLAT + (FLAT - ROOT_FLAT) * float(_ease(0.0, ROOT_END, t))
+    return k + (TIP_ROUND - k) * float(_ease(OUTLINE[1][0] + 0.15, OUTLINE[-1][0] + OUTLINE[-1][1], t))
 
 
 class _CentreLine:
