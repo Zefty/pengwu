@@ -39,7 +39,8 @@ export function PengwuCanvas({
 	return (
 		<div ref={wrapperRef} className="absolute inset-0 -z-10" aria-hidden>
 			<Canvas
-				shadows
+				// PCF: the soft variant is gone from three.js and only warns.
+				shadows="percentage"
 				frameloop={inView ? "always" : "never"}
 				dpr={[1, 1.75]}
 				// Content sits on top of the canvas, so listen on the scroll
