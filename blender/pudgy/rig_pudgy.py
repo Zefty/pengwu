@@ -7,10 +7,11 @@ Rig and animate Pengwu, then export the web model.
 
 pudgy.blend stays the untouched source mesh. This script replaces its
 flippers (bumps fused to the body, which can't move like arms) with new arms
-that hang from ball-jointed shoulders (see arms.py), adds a small skeleton
-(body, head, arms, hands, feet, eyelids), skins the mesh with weights
-measured from its shape, bakes the clips authored in clips.py and exports a
-single GLB. Re-run it after editing the mesh or any clip.
+that grow out of the shoulders (see arms.py), adds a small skeleton (body,
+head, shoulders, arms, hands, feet, eyelids), skins the mesh with weights
+measured from its shape, bakes the clips authored in clips.py, pads the
+texture (see texture.py) and exports a single GLB. Re-run it after editing
+the mesh or any clip.
 
 --preview renders each clip (Workbench) to <dir>/<Clip>/NNNN.png for review,
 e.g. `ffmpeg -framerate 30 -i Walk/%04d.png walk.mp4`.
@@ -27,13 +28,18 @@ from pathlib import Path
 
 import bpy
 import numpy as np
-from mathutils import Euler, Vector
+from mathutils import Euler, Quaternion, Vector
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import clips  # noqa: E402
 from arms import remodel_arms  # noqa: E402
+from texture import pad_texture  # noqa: E402
 
 FPS = 30
+# The neck: skin turns with the head from NECK[0] up, fully by NECK[1]. Kept
+# above the shoulders, so turning the head doesn't slide the skin over the
+# arms' roots.
+NECK = (0.08, 0.36)
 
 
 def parse_args():
@@ -142,13 +148,13 @@ def build_rig(mesh_obj, limbs):
     bone("body", (0, 0, -0.95), (0, 0, 0.12), "root")
     bone("head", (0, 0, 0.12), (0, 0, 0.95), "body")
     for side, sign in (("L", 1), ("R", -1)):
-        # Each arm turns about its shoulder ball and bends at the wrist, for
-        # waves, scratches and hands on hips.
+        # Each arm bends out of the shoulder in two halves (the shoulder bone
+        # turns half as far as the arm, both about the same point) and curls
+        # at the wrist, for waves, scratches and hands on hips.
         limb = limbs[side]
-        wrist = limb.pivot + limb.axis * limb.wrist
-        tip = limb.pivot + limb.axis * limb.length
-        bone(f"flipper.{side}", limb.pivot, wrist, "body")
-        bone(f"hand.{side}", wrist, tip, f"flipper.{side}").use_connect = True
+        bone(f"shoulder.{side}", limb.pivot, limb.bent, "body")
+        bone(f"flipper.{side}", limb.pivot, limb.wrist, f"shoulder.{side}")
+        bone(f"hand.{side}", limb.wrist, limb.tip, f"flipper.{side}").use_connect = True
         f = feet[side]
         bone(f"foot.{side}", (f.x, f.y + 0.1, -0.84), (f.x, f.y - 0.15, -0.9), "root")
         centre, _ = eyes[side]
@@ -164,21 +170,24 @@ def build_rig(mesh_obj, limbs):
     mesh.attributes["arm"].data.foreach_get("value", arm_side)
     arm_t = np.zeros(len(mesh.vertices), dtype=np.float32)
     mesh.attributes["arm_t"].data.foreach_get("value", arm_t)
-    flip = (arm_side != 0).astype(np.float32)
     # Feet: the slabs under the body.
     foot = (1 - smoothstep(-0.9, -0.8, z)) * smoothstep(0.03, 0.12, ax)
-    # Head: everything above a soft neck.
-    head = smoothstep(-0.05, 0.3, z)
+    # Head: everything above the neck.
+    head = smoothstep(*NECK, z)
     weights = {}
-    rest = 1 - flip - foot
     for side, sign in (("L", 1), ("R", -1)):
         on_arm = (arm_side == sign).astype(np.float32)
-        # A soft wrist: the hand's share ramps up over a short stretch.
         limb = limbs[side]
-        hand = smoothstep(limb.wrist - 0.05, limb.wrist + 0.07, arm_t)
-        weights[f"flipper.{side}"] = on_arm * (1 - hand)
+        # The top turns with the shoulder (half as far), the rest with the
+        # arm; the hand's share ramps in after that.
+        own = smoothstep(*limb.bend, arm_t)
+        hand = smoothstep(*limb.ramp, arm_t)
+        weights[f"shoulder.{side}"] = on_arm * (1 - own)
+        weights[f"flipper.{side}"] = on_arm * own * (1 - hand)
         weights[f"hand.{side}"] = on_arm * hand
         weights[f"foot.{side}"] = foot * (co[:, 0] * sign > 0)
+    rest = 1 - (arm_side != 0) - foot
+    for side, sign in (("L", 1), ("R", -1)):
         centre, radius = eyes[side]
         d = np.linalg.norm(co - np.array(centre), axis=1)
         weights[f"eye.{side}"] = rest * head * (1 - smoothstep(radius * 0.9, radius * 1.9, d))
@@ -205,11 +214,15 @@ def build_rig(mesh_obj, limbs):
 
 
 def pose(pb, rot=None, loc=None, scale=None):
-    """Set a pose bone using armature axes (see module docstring)."""
+    """Set a pose bone using armature axes (see module docstring). `rot` is
+    Euler degrees or a Quaternion."""
     rest = pb.bone.matrix_local.to_3x3()
     inv = rest.inverted()
     pb.rotation_mode = "QUATERNION"
-    r = Euler([math.radians(a) for a in (rot or (0, 0, 0))], "XYZ").to_matrix()
+    if isinstance(rot, Quaternion):
+        r = rot.to_matrix()
+    else:
+        r = Euler([math.radians(a) for a in (rot or (0, 0, 0))], "XYZ").to_matrix()
     pb.rotation_quaternion = (inv @ r @ rest).to_quaternion()
     pb.location = inv @ Vector(loc or (0, 0, 0))
     s = scale or (1, 1, 1)
@@ -246,17 +259,31 @@ def bake_clips(arm):
         frames = round(clip.length * FPS)
         for f in range(frames + 1):
             for bone, values in clip.sample(f / FPS).items():
-                pb = arm.pose.bones[bone]
-                pose(pb, **to_pose(bone, values))
-                pb.keyframe_insert("rotation_quaternion", frame=f)
-                pb.keyframe_insert("location", frame=f)
-                pb.keyframe_insert("scale", frame=f)
+                kw = to_pose(bone, values)
+                if bone.startswith("flipper."):
+                    # The shoulder turns half way and the arm, its child,
+                    # the other half, so the arm's turn is as authored and
+                    # the skin between bends round in two steps.
+                    turn = Euler([math.radians(a) for a in kw.pop("rot")], "XYZ").to_quaternion()
+                    half = Quaternion().slerp(turn, 0.5)
+                    key(arm.pose.bones["shoulder" + bone[len("flipper") :]], f, rot=half, turn_only=True)
+                    key(arm.pose.bones[bone], f, rot=half, **kw)
+                else:
+                    key(arm.pose.bones[bone], f, **kw)
         for fc in action_fcurves(action):
             for kp in fc.keyframe_points:
                 kp.interpolation = "LINEAR"
     arm.animation_data.action = None
     for pb in arm.pose.bones:
         pose(pb)
+
+
+def key(pb, frame, turn_only=False, **kw):
+    pose(pb, **kw)
+    pb.keyframe_insert("rotation_quaternion", frame=frame)
+    if not turn_only:
+        pb.keyframe_insert("location", frame=frame)
+        pb.keyframe_insert("scale", frame=frame)
 
 
 def action_fcurves(action):
@@ -346,6 +373,8 @@ def main():
     limbs = remodel_arms(mesh_obj, image)
     arm = build_rig(mesh_obj, limbs)
     bake_clips(arm)
+    # After the rig has read the eyes off the texture.
+    pad_texture(mesh_obj.data, image)
     export(arm, mesh_obj, Path(args.out).resolve())
     if args.blend:
         bpy.ops.wm.save_as_mainfile(filepath=str(Path(args.blend).resolve()), copy=True)

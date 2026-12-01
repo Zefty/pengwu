@@ -11,15 +11,20 @@ replaces them:
    in front of and behind the flipper.
 2. Remove the flipper and fill the body with smooth skin on that model: an
    evenly triangulated patch, eased into the skin round it.
-3. Build a new arm: a rounded, tapered flipper (a little flat, like the
-   original) growing out of a ball at the shoulder. The ball is sunk into
-   the body and the arm turns about its centre, so in any pose the shoulder
-   stays seated in the body with no gap, seam or stretched skin. The arm has
-   rings of geometry along its length, so it bends smoothly at the wrist.
+3. Build a new arm in its place, shaped like the original: a broad, flat,
+   leaf-shaped flipper hanging from the shoulder. Its top runs down the
+   body just under the skin and sweeps out, so the arm leaves the body at a
+   grazing angle; near the skin it is shaded like the skin. It grows out of
+   the body rather than sitting on it, with no rim or outline.
+
+The arm is its own piece, so it lifts clear without stretching the body.
+The rig (rig_pudgy.py) turns it about a pivot under the shoulder; its buried
+top turns half as far, so it stays buried whatever the arm does.
 
 Arm vertices carry an int attribute "arm" (+1 left, -1 right) and a float
 "arm_t" (distance along the arm from the shoulder pivot) for skinning;
-remodel_arms() returns each arm's pivot, direction and length for the rig.
+remodel_arms() returns points along each arm and where it bends, for the
+rig's bones and weights.
 """
 
 import math
@@ -43,26 +48,51 @@ ARC = 0.5  # body radius, to turn angles into distances for triangulating
 
 # --- New arm (model units; the penguin is ~1.9 tall) -------------------------
 
-SHOULDER_Z = 0.12  # pivot height: just under the neck, where the old fin rose
-SHOULDER_INSET = 0.0  # how deep the pivot sits inside the skin (on it: the
-# ball then stands out like the old flipper's shoulder did)
-# The arm's outline along its length: circles (distance from the pivot,
-# radius) for the shoulder ball, the broadest part of the flipper and the
-# tip, wrapped smoothly (their convex hull).
-CIRCLES = ((0.0, 0.095), (0.21, 0.115), (0.44, 0.066))
-FLAT = 0.66  # flipper thickness / width, once clear of the shoulder ball
-TIP_ROUND = 0.8  # ... easing back towards round at the tip
-CLEARANCE = 0.0  # gap between the hanging arm and the belly: just resting on it
-WRIST = 0.25  # where the hand bone starts, along the arm
-RINGS, SEGMENTS = 48, 24
+SHOULDER_Z = 0.12  # the shoulder's height, just under the neck
+# Up in the shoulder the arm runs down the body just under its skin (its
+# outer face TUCK under it, TOP_ANGLE out from vertical), then sweeps out to
+# hang over SWEEP (distances along the arm from the shoulder). So it leaves
+# the body at a grazing angle and grows out of it, with no rim.
+TUCK = 0.006
+TOP_ANGLE = 12.0
+SWEEP = (0.0, 0.15)
+# The arm's outline seen from the side, measured off the original flipper:
+# circles (distance along the arm, half-width) wrapped smoothly. The first
+# sits up inside the body; the widest is ~0.33 across.
+OUTLINE = ((-0.05, 0.1), (0.18, 0.165), (0.56, 0.06))
+FLAT = 0.42  # thickness / width along the flipper
+TIP_ROUND = 0.7  # ... rounder at the tip
+INNER = 0.6  # the inside face is flatter than the outside, like a wing's
+# The arm hangs as close as it can with its tip (from CLEAR_FROM along it)
+# CLEARANCE off the belly; above that it presses into the body at rest, like
+# the original flipper's base, and comes away as it lifts.
+CLEAR_FROM = 0.45
+CLEARANCE = 0.004
+RINGS, SEGMENTS = 48, 28
+# Bending (distances along the arm): the arm's top, buried in the shoulder,
+# turns with a shoulder bone that goes half as far as the arm (so it stays
+# buried), blending into the arm's own turn over BEND: mostly inside the
+# body, so the arm comes out of the shoulder in one piece with only a little
+# rounding where it leaves the skin. The hand's share of the arm ramps in
+# over WRIST, so the flipper curls rather than kinks.
+BEND = (-0.06, 0.08)
+WRIST = (0.3, 0.52)
+# Within BLEND of the body's skin the arm is shaded like the skin (its
+# normals ease into the body's), so where it grazes out of the shoulder no
+# outline shows.
+BLEND = 0.05
 
 
 @dataclass
 class Arm:
-    pivot: Vector  # shoulder: the ball's centre, which the arm turns about
-    axis: Vector  # unit vector from the shoulder towards the tip, at rest
-    length: float  # pivot to tip
-    wrist: float  # distance along the arm where the hand begins
+    """Points on the arm's centre line at rest, for the rig's bones."""
+
+    pivot: Vector  # shoulder: where the arm bends out of the body
+    bent: Vector  # where the arm's turn is all its own (BEND[1])
+    wrist: Vector  # where the hand bone starts, in the WRIST ramp
+    tip: Vector
+    bend: tuple  # BEND
+    ramp: tuple  # WRIST
 
 
 class BodySide:
@@ -119,6 +149,12 @@ class BodySide:
         r = self.radius(th, z) + lift
         return Vector((self.sign * r * math.cos(th), r * math.sin(th), z))
 
+    def normal(self, co):
+        """The skin's outward normal nearest `co` (the gradient of proud)."""
+        e = 1e-4
+        steps = (Vector((e, 0, 0)), Vector((0, e, 0)), Vector((0, 0, e)))
+        return Vector([self.proud(co + d) - self.proud(co - d) for d in steps]).normalized()
+
 
 def remodel_arms(mesh_obj, image):
     """Replace both flippers (see module docstring). `image` is the colour
@@ -128,22 +164,24 @@ def remodel_arms(mesh_obj, image):
     uv = bm.loops.layers.uv.active
     arm_layer = bm.verts.layers.int.new("arm")
     t_layer = bm.verts.layers.float.new("arm_t")
-    texture = _Texture(image)
+    skin_uv = _deep_blue_uv(image)
     co = np.array([v.co[:] for v in bm.verts])
     sides = (("L", 1), ("R", -1))
     bodies = {side: BodySide(co, sign) for side, sign in sides}
-    skin_uvs = {side: _remove_flipper(bm, uv, bodies[side], sign, texture) for side, sign in sides}
+    for side, sign in sides:
+        _remove_flipper(bm, uv, bodies[side], sign, skin_uv)
     pivots = {side: _pivot(bodies[side], sign) for side, sign in sides}
     # One hang for both arms (the body isn't quite symmetrical): the larger
     # of the two, so neither presses into the belly.
-    tilt = max(_fit_tilt(bodies[side], sign, pivots[side]) for side, sign in sides)
+    hang = max(_fit_hang(bodies[side], sign, pivots[side]) for side, sign in sides)
     arms = {
-        side: _add_arm(bm, uv, arm_layer, t_layer, sign, pivots[side], tilt, skin_uvs[side])
+        side: _add_arm(bm, uv, arm_layer, t_layer, sign, pivots[side], hang, skin_uv)
         for side, sign in sides
     }
     bm.to_mesh(mesh_obj.data)
     bm.free()
     mesh_obj.data.update()
+    _blend_normals(mesh_obj.data, {sign: bodies[side] for side, sign in sides})
     return arms
 
 
@@ -152,9 +190,9 @@ def remodel_arms(mesh_obj, image):
 # --------------------------------------------------------------------------
 
 
-def _remove_flipper(bm, uv, body, sign, texture):
-    """Delete the flipper and fill the hole with skin. Returns the UV of the
-    skin colour round it."""
+def _remove_flipper(bm, uv, body, sign, skin_uv):
+    """Delete the flipper and fill the hole with skin, coloured from the
+    texel at `skin_uv`."""
 
     def near(v):
         th, z = body.polar(v.co)
@@ -209,9 +247,6 @@ def _remove_flipper(bm, uv, body, sign, texture):
             bmesh.ops.connect_verts(bm, verts=cuts[2:])
     on_fin = fin | cut
     doomed = [f for f in bm.faces if any(v in fin for v in f.verts) and all(v in on_fin for v in f.verts)]
-    skin_uv = texture.typical_uv(
-        [lp[uv].uv for v in cut for lp in v.link_loops if lp.face not in set(doomed)]
-    )
     bmesh.ops.delete(bm, geom=doomed, context="FACES")
     bmesh.ops.delete(bm, geom=[v for v in bm.verts if v.is_valid and not v.link_faces], context="VERTS")
 
@@ -258,7 +293,6 @@ def _remove_flipper(bm, uv, body, sign, texture):
         f"flipper {sign:+d}: removed {len(fin)} verts (z {min(zs):.2f}..{max(zs):.2f}), "
         f"patch {len(patch)} tris, holes {[len(lp) for lp in loops]}"
     )
-    return skin_uv
 
 
 # --------------------------------------------------------------------------
@@ -267,11 +301,11 @@ def _remove_flipper(bm, uv, body, sign, texture):
 
 
 def _profile():
-    """The arm's outline along its length, (distance, radius) pairs from
-    the shoulder end to the tip: the upper convex hull of CIRCLES, resampled
+    """The arm's outline along its length, (distance, half-width) pairs from
+    the shoulder end to the tip: the upper convex hull of OUTLINE, resampled
     evenly by arc length."""
     pts = []
-    for c, r in CIRCLES:
+    for c, r in OUTLINE:
         for a in np.linspace(0, math.pi, 181):
             pts.append((c - r * math.cos(a), r * math.sin(a)))
     pts.sort()
@@ -294,72 +328,104 @@ def _profile():
     return t, r
 
 
-def _flatness(t):
-    """Thickness / width of the arm's cross-section at distance t: round over
-    the shoulder ball (so it turns in place), flat along the flipper, easing
-    rounder at the tip."""
-    ease = lambda e0, e1, x: (lambda u: u * u * (3 - 2 * u))(min(max((x - e0) / (e1 - e0), 0.0), 1.0))  # noqa: E731
-    flat = 1 - (1 - FLAT) * ease(0.0, 0.12, t)
-    return flat + (TIP_ROUND - FLAT) * ease(0.3, CIRCLES[-1][0] + CIRCLES[-1][1], t)
+def _ease(e0, e1, x):
+    u = np.clip((np.asarray(x, dtype=np.float64) - e0) / (e1 - e0), 0.0, 1.0)
+    return u * u * (3 - 2 * u)
 
 
-def _frame(sign, tilt):
-    """Arm axis (down and out by `tilt` radians), its outward normal in the
-    body's front plane, and front-to-back."""
-    axis = Vector((sign * math.sin(tilt), 0, -math.cos(tilt)))
-    out = Vector((sign * math.cos(tilt), 0, math.sin(tilt)))
-    return axis, out, Vector((0, 1, 0))
+def _roundness(t):
+    """Thickness / width of the arm's cross-section at distance t: flat along
+    the flipper, rounder at the tip."""
+    return FLAT + (TIP_ROUND - FLAT) * float(_ease(OUTLINE[1][0] + 0.15, OUTLINE[-1][0] + OUTLINE[-1][1], t))
 
 
-def _rings(pivot, axis, out, across):
+class _CentreLine:
+    """The arm's centre line, in the body's front plane through the
+    shoulder: along the neck at TOP_ANGLE, sweeping out to `hang` (radians
+    from vertical) over SWEEP. Distance along it from the shoulder pivot ->
+    point, tangent (towards the tip) and outward normal."""
+
+    def __init__(self, sign, pivot, hang):
+        self.sign, self.pivot = sign, pivot
+        top = math.radians(TOP_ANGLE)
+        self.ts = np.linspace(OUTLINE[0][0] - OUTLINE[0][1], OUTLINE[-1][0] + OUTLINE[-1][1], 4001)
+        self.phi = top + (hang - top) * _ease(SWEEP[0], SWEEP[1], self.ts)
+        # Integrate the direction from the pivot (t = 0) both ways.
+        step = np.diff(self.ts)
+        out = np.concatenate([[0], np.cumsum(0.5 * (np.sin(self.phi[1:]) + np.sin(self.phi[:-1])) * step)])
+        down = np.concatenate([[0], np.cumsum(0.5 * (np.cos(self.phi[1:]) + np.cos(self.phi[:-1])) * step)])
+        self.out = out - np.interp(0.0, self.ts, out)
+        self.down = down - np.interp(0.0, self.ts, down)
+
+    def at(self, t):
+        h = float(np.interp(t, self.ts, self.out))
+        d = float(np.interp(t, self.ts, self.down))
+        phi = float(np.interp(t, self.ts, self.phi))
+        s = self.sign
+        centre = self.pivot + Vector((s * h, 0.0, -d))
+        tangent = Vector((s * math.sin(phi), 0.0, -math.cos(phi)))
+        normal = Vector((s * math.cos(phi), 0.0, math.sin(phi)))
+        return centre, tangent, normal
+
+
+def _rings(line):
+    """Cross-sections along the arm: front to back, an ellipse's width;
+    along the centre line's outward normal, flattened, and flatter still on
+    the inside (towards the body)."""
     t, r = _profile()
+    across = Vector((0, 1, 0))
     phis = np.linspace(0, 2 * math.pi, SEGMENTS, endpoint=False)
     rings = []
     for tk, rk in zip(t, r):
-        k = _flatness(tk)
-        centre = pivot + axis * float(tk)
+        centre, _, normal = line.at(float(tk))
         if rk == 0:
             rings.append((float(tk), [centre]))
             continue
-        rings.append(
-            (
-                float(tk),
-                [centre + out * float(rk * k * math.cos(p)) + across * float(rk * math.sin(p)) for p in phis],
-            )
-        )
+        k = _roundness(tk)
+        ring = []
+        for p in phis:
+            u = rk * k * math.cos(p)
+            ring.append(centre + normal * float(u if u > 0 else u * INNER) + across * float(rk * math.sin(p)))
+        rings.append((float(tk), ring))
     return rings
 
 
+def _thickness(t):
+    """Half the arm's thickness at distance t along it."""
+    t_, r_ = _profile()
+    return float(np.interp(t, t_, r_)) * _roundness(t)
+
+
 def _pivot(body, sign):
-    """The shoulder: on the side of the body at SHOULDER_Z."""
-    radius = body.radius(0.0, SHOULDER_Z) - SHOULDER_INSET
+    """The shoulder pivot, at SHOULDER_Z, deep enough under the skin that
+    the arm's outer face runs TUCK under it there."""
+    top = math.radians(TOP_ANGLE)
+    radius = body.radius(0.0, SHOULDER_Z) - TUCK - _thickness(0.0) * math.cos(top)
     return Vector((sign * radius, 0.0, SHOULDER_Z))
 
 
-def _fit_tilt(body, sign, pivot):
-    """Hang the arm as close to the body as it can without pressing into
-    it: the smallest tilt out from vertical (radians) where the hanging part
-    (from its broadest point down; above that it grows out of the shoulder)
-    clears the belly by CLEARANCE."""
-    for tilt_deg in np.arange(4.0, 60.0, 0.5):
-        tilt = math.radians(tilt_deg)
+def _fit_hang(body, sign, pivot):
+    """Hang the arm as close to the body as it can: the smallest angle out
+    from vertical (radians) where its lower part clears the belly (see
+    CLEAR_FROM)."""
+    for hang_deg in np.arange(10.0, 60.0, 0.5):
+        hang = math.radians(hang_deg)
         gap = min(
             body.proud(p)
-            for tk, ring in _rings(pivot, *_frame(sign, tilt))
-            if tk >= CIRCLES[1][0]
+            for tk, ring in _rings(_CentreLine(sign, pivot, hang))
+            if tk >= CLEAR_FROM
             for p in ring
         )
         if gap >= CLEARANCE:
             break
-    print(f"arm {sign:+d}: needs tilt {tilt_deg:.1f}° (gap {gap * 1000:.0f} mm)")
-    return tilt
+    print(f"arm {sign:+d}: needs hang {hang_deg:.1f}° (gap {gap * 1000:.0f} mm)")
+    return hang
 
 
-def _add_arm(bm, uv, arm_layer, t_layer, sign, pivot, tilt, skin_uv):
-    axis, out, across = _frame(sign, tilt)
-    rings = _rings(pivot, axis, out, across)
+def _add_arm(bm, uv, arm_layer, t_layer, sign, pivot, hang, skin_uv):
+    line = _CentreLine(sign, pivot, hang)
     made = []
-    for tk, ring in rings:
+    for tk, ring in _rings(line):
         vs = [bm.verts.new(p) for p in ring]
         for v in vs:
             v[arm_layer] = sign
@@ -373,11 +439,13 @@ def _add_arm(bm, uv, arm_layer, t_layer, sign, pivot, tilt, skin_uv):
             faces += [bm.faces.new((a[j], a[(j + 1) % SEGMENTS], b[0])) for j in range(SEGMENTS)]
         else:
             faces += [bm.faces.new((a[j], a[(j + 1) % SEGMENTS], b[(j + 1) % SEGMENTS], b[j])) for j in range(SEGMENTS)]
-    # Outward normals: compare a mid-arm face with the direction off the axis.
+    # Outward normals: compare a mid-arm face with the direction off the
+    # centre line.
     mid = faces[len(faces) // 2]
     mid.normal_update()
     c = mid.calc_center_median()
-    off_axis = (c - pivot) - axis * (c - pivot).dot(axis)
+    centre, tangent, _ = line.at(float(np.mean([v[t_layer] for v in mid.verts])))
+    off_axis = (c - centre) - tangent * (c - centre).dot(tangent)
     if mid.normal.dot(off_axis) < 0:
         for f in faces:
             f.normal_flip()
@@ -386,9 +454,52 @@ def _add_arm(bm, uv, arm_layer, t_layer, sign, pivot, tilt, skin_uv):
         for lp in f.loops:
             lp[uv].uv = skin_uv
 
-    length = CIRCLES[-1][0] + CIRCLES[-1][1]
-    print(f"arm {sign:+d}: pivot {tuple(round(c, 3) for c in pivot)}, tilt {math.degrees(tilt):.1f}°, {len(faces)} faces")
-    return Arm(pivot=pivot, axis=axis, length=length, wrist=WRIST)
+    length = OUTLINE[-1][0] + OUTLINE[-1][1]
+    print(f"arm {sign:+d}: pivot {tuple(round(c, 3) for c in pivot)}, hang {math.degrees(hang):.1f}°, {len(faces)} faces")
+    return Arm(
+        pivot=pivot,
+        bent=line.at(BEND[1])[0],
+        wrist=line.at(WRIST[0] + 0.35 * (WRIST[1] - WRIST[0]))[0],
+        tip=line.at(length)[0],
+        bend=BEND,
+        ramp=WRIST,
+    )
+
+
+def _blend_normals(mesh, bodies):
+    """Shade the arms like the body where they come out of it (see BLEND):
+    arm normals within BLEND of the skin ease towards the skin's, as custom
+    normals. Everything else keeps the normals it has."""
+    n = len(mesh.vertices)
+    side = np.zeros(n, dtype=np.int32)
+    mesh.attributes["arm"].data.foreach_get("value", side)
+    co = np.zeros(n * 3)
+    mesh.vertices.foreach_get("co", co)
+    co = co.reshape(-1, 3)
+    loops = np.zeros(len(mesh.loops), dtype=np.int32)
+    mesh.loops.foreach_get("vertex_index", loops)
+    corner = np.zeros(len(mesh.loops) * 3)
+    mesh.corner_normals.foreach_get("vector", corner)
+    corner = corner.reshape(-1, 3)
+    vertex = np.zeros(n * 3)
+    mesh.vertices.foreach_get("normal", vertex)
+    vertex = vertex.reshape(-1, 3)
+    blended = 0
+    for i in np.nonzero(side)[0]:
+        body = bodies[int(side[i])]
+        p = Vector(co[i].tolist())
+        d = body.proud(p)
+        if d > BLEND:
+            continue
+        mine = Vector(vertex[i].tolist())
+        skin = body.normal(p)
+        w = (1 - float(_ease(0.0, BLEND, d))) * float(_ease(0.0, 0.5, mine.dot(skin)))
+        vertex[i] = np.array(mine.lerp(skin, w).normalized())
+        blended += w > 0
+    arm_corner = side[loops] != 0
+    corner[arm_corner] = vertex[loops[arm_corner]]
+    mesh.normals_split_custom_set([tuple(c) for c in corner])
+    print(f"arms: shaded {blended} vertices like the skin round them")
 
 
 # --------------------------------------------------------------------------
@@ -482,19 +593,25 @@ def _clearance(p, poly):
     return best
 
 
-class _Texture:
-    def __init__(self, image):
-        self.w, self.h = image.size
-        self.px = np.array(image.pixels[:], dtype=np.float32).reshape(self.h, self.w, image.channels)[..., :3]
-
-    def colour(self, uv):
-        x = min(self.w - 1, max(0, int(uv.x * self.w)))
-        y = min(self.h - 1, max(0, int(uv.y * self.h)))
-        return self.px[y, x]
-
-    def typical_uv(self, uvs):
-        """The UV whose colour is closest to the median colour of `uvs`."""
-        cols = np.array([self.colour(u) for u in uvs])
-        med = np.median(cols, axis=0)
-        i = int(np.argmin(((cols - med) ** 2).sum(-1)))
-        return uvs[i].copy()
+def _deep_blue_uv(image):
+    """The UV of a texel deep inside the texture's largest patch of body
+    blue, for the new skin and arms: far from any other colour, so it stays
+    that blue in every mip level however small the penguin is drawn."""
+    w, h = image.size
+    px = np.array(image.pixels[:], dtype=np.float32).reshape(h, w, image.channels)
+    blue = (px[..., 2] - px[..., 0] > 0.25) & (px[..., 2] > 0.8)
+    while True:  # peel the edges off until the last texels standing
+        inner = blue.copy()
+        inner[1:] &= blue[:-1]
+        inner[:-1] &= blue[1:]
+        inner[:, 1:] &= blue[:, :-1]
+        inner[:, :-1] &= blue[:, 1:]
+        inner[[0, -1], :] = False
+        inner[:, [0, -1]] = False
+        if not inner.any():
+            break
+        blue = inner
+    ys, xs = np.nonzero(blue)
+    y, x = int(ys[len(ys) // 2]), int(xs[len(ys) // 2])
+    print(f"skin colour: texel ({x}, {y}) = {tuple(round(float(c) * 255) for c in px[y, x, :3])}")
+    return Vector(((x + 0.5) / w, (y + 0.5) / h))
