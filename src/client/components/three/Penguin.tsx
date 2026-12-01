@@ -175,33 +175,6 @@ export function PudgyPenguin({
 	// its sampled value changes, so the gaze turn layered on top must be
 	// undone before each update or it compounds frame after frame.
 	const [headPose] = useState(() => head?.quaternion.clone());
-	// Corrective shapes: the rig cuts the flippers free of the body, and as
-	// an arm lifts the skin where it joined smooths out ("open.L"/"open.R",
-	// see blender/pudgy/flippers.py), blended by how far the arm has turned
-	// from its rest pose.
-	const openShapes = useMemo(() => {
-		const shapes: {
-			mesh: THREE.Mesh;
-			index: number;
-			bone: THREE.Object3D;
-			rest: THREE.Quaternion;
-		}[] = [];
-		scene.traverse((object) => {
-			if (!(object instanceof THREE.SkinnedMesh)) return;
-			for (const side of ["L", "R"]) {
-				const index = object.morphTargetDictionary?.[`open.${side}`];
-				const arm = object.skeleton.getBoneByName(bone(`flipper.${side}`));
-				if (index === undefined || !arm) continue;
-				shapes.push({
-					mesh: object,
-					index,
-					bone: arm,
-					rest: restQuaternion(object.skeleton, arm),
-				});
-			}
-		});
-		return shapes;
-	}, [scene]);
 	// Feet get the same treatment: lifted onto sloping ice after the clips.
 	const feet = useMemo(
 		() =>
@@ -424,13 +397,10 @@ export function PudgyPenguin({
 				const y = ((1 - v.y) / 2) * rect.height - h * 0.3;
 				camera.setViewOffset(rect.width, rect.height, x, y, w, h);
 			},
-			/** which rig parts the code found, and the open shapes' influence */
+			/** which rig parts the code found */
 			rig: () => ({
 				head: !!head,
 				feet: feet.map((f) => !!f.bone),
-				open: openShapes.map(
-					(o) => o.mesh.morphTargetInfluences?.[o.index] ?? null,
-				),
 			}),
 			/** head's turn relative to its rest pose, in degrees */
 			headTwist: () =>
@@ -592,17 +562,6 @@ export function PudgyPenguin({
 		if (!reduceMotion) mixer.update(dt);
 		if (head && headPose) headPose.copy(head.quaternion);
 		for (const foot of feet) if (foot.bone) foot.pose.copy(foot.bone.position);
-		for (const shape of openShapes) {
-			const lifted = shape.bone.quaternion.angleTo(shape.rest);
-			const influences = shape.mesh.morphTargetInfluences;
-			if (influences) {
-				influences[shape.index] = THREE.MathUtils.smoothstep(
-					lifted,
-					0.06,
-					0.45,
-				);
-			}
-		}
 
 		// --- Body -------------------------------------------------------
 		const stand = 1 - ai.gait;
@@ -777,19 +736,6 @@ export function PudgyPenguin({
  * that are reserved in animation track paths, so "flipper.L" loads as
  * "flipperL". */
 const bone = (name: string) => THREE.PropertyBinding.sanitizeNodeName(name);
-
-/** A bone's local rotation in the bind pose, from the skeleton's inverse
- * bind matrices (its current rotation may already be animated). */
-function restQuaternion(skeleton: THREE.Skeleton, joint: THREE.Object3D) {
-	const self =
-		skeleton.boneInverses[skeleton.bones.indexOf(joint as THREE.Bone)];
-	const parentIndex = skeleton.bones.indexOf(joint.parent as THREE.Bone);
-	const local = self.clone().invert();
-	if (parentIndex >= 0) local.premultiply(skeleton.boneInverses[parentIndex]);
-	const rest = new THREE.Quaternion();
-	local.decompose(new THREE.Vector3(), rest, new THREE.Vector3());
-	return rest;
-}
 
 function SpeechBubble({
 	bubble,

@@ -5,11 +5,10 @@ Rig and animate Pengwu, then export the web model.
         --out public/pengwu/pengwu.glb [--blend pudgy_rigged.blend] \
         [--preview /tmp/previews [--clips Walk,Wave]]
 
-pudgy.blend stays the untouched source mesh. This script cuts the
-flippers free of the body (they're fused along their length, which webs
-the skin when an arm lifts; see flippers.py, which also adds the "open"
-corrective shapes the site blends in as an arm lifts), adds a small
-skeleton (body, head, arms, hands, feet, eyelids), skins the mesh with weights
+pudgy.blend stays the untouched source mesh. This script replaces its
+flippers (bumps fused to the body, which can't move like arms) with new arms
+that hang from ball-jointed shoulders (see arms.py), adds a small skeleton
+(body, head, arms, hands, feet, eyelids), skins the mesh with weights
 measured from its shape, bakes the clips authored in clips.py and exports a
 single GLB. Re-run it after editing the mesh or any clip.
 
@@ -32,8 +31,7 @@ from mathutils import Euler, Vector
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import clips  # noqa: E402
-from flippers import free_flippers  # noqa: E402
-from glb_normals import smooth_open_normals  # noqa: E402
+from arms import remodel_arms  # noqa: E402
 
 FPS = 30
 
@@ -112,17 +110,8 @@ def foot_centres(co):
 # --------------------------------------------------------------------------
 
 
-WRIST = 0.45  # where the hand starts, as a fraction of the flipper
-
-
-def flipper_line(sign):
-    """Shoulder and tip of a flipper, measured from the mesh. The shoulder
-    sits at the top of the fin's root, so the arm swings away from the body
-    rather than pivoting around its middle."""
-    return Vector((0.45 * sign, 0, 0.11)), Vector((0.66 * sign, 0, -0.32))
-
-
-def build_rig(mesh_obj):
+def build_rig(mesh_obj, limbs):
+    """`limbs` is remodel_arms()'s {"L"/"R": Arm}."""
     mesh = mesh_obj.data
     co = np.zeros(len(mesh.vertices) * 3, dtype=np.float32)
     mesh.vertices.foreach_get("co", co)
@@ -153,11 +142,12 @@ def build_rig(mesh_obj):
     bone("body", (0, 0, -0.95), (0, 0, 0.12), "root")
     bone("head", (0, 0, 0.12), (0, 0, 0.95), "body")
     for side, sign in (("L", 1), ("R", -1)):
-        # Each flipper is an arm with a hand (its outer half), so it can bend
-        # at the wrist for waves, scratches and hands on hips.
-        shoulder, tip = flipper_line(sign)
-        wrist = shoulder.lerp(tip, WRIST)
-        bone(f"flipper.{side}", shoulder, wrist, "body")
+        # Each arm turns about its shoulder ball and bends at the wrist, for
+        # waves, scratches and hands on hips.
+        limb = limbs[side]
+        wrist = limb.pivot + limb.axis * limb.wrist
+        tip = limb.pivot + limb.axis * limb.length
+        bone(f"flipper.{side}", limb.pivot, wrist, "body")
         bone(f"hand.{side}", wrist, tip, f"flipper.{side}").use_connect = True
         f = feet[side]
         bone(f"foot.{side}", (f.x, f.y + 0.1, -0.84), (f.x, f.y - 0.15, -0.9), "root")
@@ -168,10 +158,13 @@ def build_rig(mesh_obj):
     # Weights, measured from the mesh (see the masks in the docstrings).
     x, y, z = co[:, 0], co[:, 1], co[:, 2]
     ax = np.abs(x)
-    # Flippers: the pieces free_flippers() cut loose, rigid to the arm.
-    fin = np.zeros(len(mesh.vertices), dtype=np.int32)
-    mesh.attributes["fin"].data.foreach_get("value", fin)
-    flip = (fin != 0).astype(np.float32)
+    # Arms: the new geometry from remodel_arms(), by side and by distance
+    # along the arm.
+    arm_side = np.zeros(len(mesh.vertices), dtype=np.int32)
+    mesh.attributes["arm"].data.foreach_get("value", arm_side)
+    arm_t = np.zeros(len(mesh.vertices), dtype=np.float32)
+    mesh.attributes["arm_t"].data.foreach_get("value", arm_t)
+    flip = (arm_side != 0).astype(np.float32)
     # Feet: the slabs under the body.
     foot = (1 - smoothstep(-0.9, -0.8, z)) * smoothstep(0.03, 0.12, ax)
     # Head: everything above a soft neck.
@@ -179,15 +172,13 @@ def build_rig(mesh_obj):
     weights = {}
     rest = 1 - flip - foot
     for side, sign in (("L", 1), ("R", -1)):
-        on_side = (fin == sign).astype(np.float32)
-        # How far along the flipper each vertex is, shoulder 0 to tip 1.
-        shoulder, tip = flipper_line(sign)
-        axis = np.array(tip - shoulder)
-        along = ((co - np.array(shoulder)) @ axis) / (axis @ axis)
-        hand = smoothstep(WRIST - 0.12, WRIST + 0.15, along)
-        weights[f"flipper.{side}"] = flip * on_side * (1 - hand)
-        weights[f"hand.{side}"] = flip * on_side * hand
-        weights[f"foot.{side}"] = foot * on_side
+        on_arm = (arm_side == sign).astype(np.float32)
+        # A soft wrist: the hand's share ramps up over a short stretch.
+        limb = limbs[side]
+        hand = smoothstep(limb.wrist - 0.05, limb.wrist + 0.07, arm_t)
+        weights[f"flipper.{side}"] = on_arm * (1 - hand)
+        weights[f"hand.{side}"] = on_arm * hand
+        weights[f"foot.{side}"] = foot * (co[:, 0] * sign > 0)
         centre, radius = eyes[side]
         d = np.linalg.norm(co - np.array(centre), axis=1)
         weights[f"eye.{side}"] = rest * head * (1 - smoothstep(radius * 0.9, radius * 1.9, d))
@@ -199,6 +190,8 @@ def build_rig(mesh_obj):
         group = mesh_obj.vertex_groups.new(name=name)
         for i in np.nonzero(w > 1e-4)[0]:
             group.add([int(i)], float(w[i]), "REPLACE")
+    for name in ("arm", "arm_t"):
+        mesh.attributes.remove(mesh.attributes[name])
 
     mesh_obj.parent = arm
     mod = mesh_obj.modifiers.new("Armature", "ARMATURE")
@@ -301,12 +294,9 @@ def export(arm, mesh_obj, out):
         export_skins=True,
         export_def_bones=False,
         export_vertex_color="NONE",
-        # The "open" corrective shapes; the site drives them from the arms.
-        export_morph=True,
-        export_morph_normal=True,
+        export_morph=False,
         export_yup=True,
     )
-    smooth_open_normals(out)
 
 
 def render_previews(arm, out_dir, only=None):
@@ -353,8 +343,8 @@ def main():
         if o is not mesh_obj:
             bpy.data.objects.remove(o)
     image = next(n.image for n in mesh_obj.data.materials[0].node_tree.nodes if n.type == "TEX_IMAGE")
-    free_flippers(mesh_obj, image)
-    arm = build_rig(mesh_obj)
+    limbs = remodel_arms(mesh_obj, image)
+    arm = build_rig(mesh_obj, limbs)
     bake_clips(arm)
     export(arm, mesh_obj, Path(args.out).resolve())
     if args.blend:
