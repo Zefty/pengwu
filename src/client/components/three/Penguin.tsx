@@ -1,11 +1,14 @@
 import { Html, useCursor, useGLTF } from "@react-three/drei";
 import { type ThreeEvent, useFrame, useThree } from "@react-three/fiber";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
 import { useIntroDone } from "@/client/lib/intro";
 import { penguinBus } from "@/client/lib/penguinBus";
 import { buildGround, type Ground } from "./Ground";
 import type { FloatBus } from "./Utils";
+
+/** Rigged and animated by blender/pudgy/rig_pudgy.py. */
+const MODEL_URL = "/pengwu/pengwu.glb";
 
 const MESSAGES = [
 	"Noot noot!",
@@ -18,47 +21,64 @@ const MESSAGES = [
 ];
 
 const MODEL_SCALE = 0.7;
-const FOOT_OFFSET = 0.95 * MODEL_SCALE;
 
-// Hop timeline (seconds) and peak height (model units). Kept low so the
-// penguin stays clear of the nav with the berg centred near the top.
+// Hop timeline (seconds), matching the Hop clip, and peak height. Kept low
+// so the penguin stays clear of the nav with the berg near the top.
 const CROUCH = 0.14;
 const AIR = 0.55;
 const SETTLE = 0.5;
 const HOP_HEIGHT = 0.5;
+
+// Belly slide, matching SLIDE in the rig script: it glides between the dive
+// and the push back up, covering this much ice.
+const SLIDE_DIVE = 0.55;
+const SLIDE_GLIDE_END = 2.2;
+const SLIDE_DISTANCE = 0.7;
 
 // Standing pose: three-quarters on, leaning towards the camera above.
 const REST_YAW = (-45 * Math.PI) / 180;
 const REST_PITCH = (20 * Math.PI) / 180;
 const REST_ROLL = (10 * Math.PI) / 180;
 
-// Wandering: scene units per second, how far from its spot it roams, full
-// gait cycles (two steps) per second, and how fast it turns (rad/s).
+// Wandering: scene units per second, how far from its spot it roams, and
+// how fast it turns (rad/s).
 const WALK_SPEED = 0.32;
 const ROAM_RADIUS = 1.1;
-const GAIT_HZ = 1.7;
 const TURN_SPEED = 3.2;
 
-type Gesture = { kind: "flap" | "look" | "peer"; start: number; dir: number };
-const GESTURE_LENGTH: Record<Gesture["kind"], number> = {
-	flap: 1.1,
-	look: 2.4,
-	peer: 1.8,
+/** One-off clips played over the idle/walk loop, with fade in/out (s). */
+type Move = "Wave" | "Flap" | "Look" | "Hop" | "Slide" | "Dance";
+const FADES: Record<Move, [number, number]> = {
+	Wave: [0.15, 0.25],
+	Flap: [0.1, 0.2],
+	Look: [0.2, 0.3],
+	Hop: [0.04, 0.15],
+	Slide: [0.15, 0.3],
+	Dance: [0.15, 0.25],
 };
+/** What it gets up to when idle, and how often (relative). */
+const IDLE_MOVES: [Move, number][] = [
+	["Look", 0.4],
+	["Flap", 0.25],
+	["Wave", 0.2],
+	["Dance", 0.15],
+];
 
-const easeOutCubic = (t: number) => 1 - (1 - t) ** 3;
 const easeInOutCubic = (t: number) =>
 	t < 0.5 ? 4 * t * t * t : 1 - (-2 * t + 2) ** 3 / 2;
-/** 0 → 1 → 0 over k in [0, 1], with gentle ramps at each end */
-const envelope = (k: number, ramp = 0.25) =>
-	Math.min(
-		THREE.MathUtils.smoothstep(k, 0, ramp),
-		1 - THREE.MathUtils.smoothstep(k, 1 - ramp, 1),
-	);
 /** shortest signed angle from `from` to `to` */
 const angleTo = (from: number, to: number) =>
 	Math.atan2(Math.sin(to - from), Math.cos(to - from));
 const random = (min: number, max: number) => min + Math.random() * (max - min);
+const clamp01 = (v: number) => Math.min(1, Math.max(0, v));
+
+const ray = new THREE.Raycaster();
+const headPos = new THREE.Vector3();
+const lookAt = new THREE.Vector3();
+const lookQ = new THREE.Quaternion();
+const parentQ = new THREE.Quaternion();
+const turnQ = new THREE.Quaternion();
+const lookEuler = new THREE.Euler(0, 0, 0, "YXZ");
 
 export function PudgyPenguin({
 	position = [0, 0, 0],
@@ -72,39 +92,53 @@ export function PudgyPenguin({
 	/** the iceberg, so the penguin can find somewhere to walk */
 	ground: THREE.Object3D | null;
 }) {
-	const gltf = useGLTF("/pengwu/pengwu.gltf");
+	const { scene, animations } = useGLTF(MODEL_URL);
 	const home = useRef<THREE.Group>(null);
 	const walker = useRef<THREE.Group>(null);
 	const root = useRef<THREE.Group>(null);
 	const look = useRef<THREE.Group>(null);
-	const body = useRef<THREE.Group>(null);
+	const spinner = useRef<THREE.Group>(null);
 	const hop = useRef({ start: -1, landed: false, pending: false });
 	const messageIndex = useRef(0);
 	const bubbleTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
 	const hasInteracted = useRef(false);
 	const surface = useRef<Ground | null>(null);
 	const brain = useRef({
-		mode: "idle" as "idle" | "walk",
+		/** seconds of penguin time (pauses with the canvas) */
+		clock: 0,
+		mode: "idle" as "idle" | "walk" | "slide",
 		/** when the current idle spell ends */
 		until: 4,
-		/** offset from home, and where it's heading */
+		/** offset from home, where it's heading, and its height on the ice */
 		x: 0,
 		z: 0,
 		tx: 0,
 		tz: 0,
 		y: 0,
 		yaw: REST_YAW,
-		/** gait phase, and 0..1 blend from standing to walking */
-		phase: 0,
+		/** 0..1 blend from standing to walking */
 		gait: 0,
-		gesture: null as Gesture | null,
-		flapL: 0,
-		flapR: 0,
+		move: null as Move | null,
+		lastMove: null as Move | null,
+		/** a move asked for from outside the frame loop */
+		queued: null as Move | null,
+		slide: { heading: 0, fromX: 0, fromZ: 0, started: false },
+		nextBlink: 3,
+		waveReady: 0,
+		wasHovered: false,
+		clicks: 0,
+		lookYaw: 0,
+		lookPitch: 0,
 	});
-	const [rig] = useState(() => ({
-		uFlap: { value: new THREE.Vector2() },
-		uFoot: { value: new THREE.Vector2() },
-	}));
+
+	const [mixer] = useState(() => new THREE.AnimationMixer(scene));
+	const actions = useMemo(() => {
+		const map = new Map<string, THREE.AnimationAction>();
+		for (const clip of animations) map.set(clip.name, mixer.clipAction(clip));
+		return map;
+	}, [animations, mixer]);
+	const head = useMemo(() => scene.getObjectByName("head") ?? null, [scene]);
+	const [headRest] = useState(() => head?.quaternion.clone());
 
 	const [hovered, setHovered] = useState(false);
 	// Text stays mounted while the bubble fades out; `open` drives visibility.
@@ -118,34 +152,20 @@ export function PudgyPenguin({
 		current: gl.domElement.parentElement as HTMLElement,
 	}));
 
-	// Hinge the flippers and lift the feet in the vertex shader: the model
-	// is a single unrigged mesh, so there are no bones to animate.
-	useLayoutEffect(() => {
-		gltf.scene.traverse((object) => {
-			if (!(object instanceof THREE.Mesh)) return;
-			const material = object.material as THREE.Material;
-			material.onBeforeCompile = (shader) => {
-				shader.uniforms.uFlap = rig.uFlap;
-				shader.uniforms.uFoot = rig.uFoot;
-				shader.vertexShader = shader.vertexShader
-					.replace("#include <common>", `#include <common>\n${LIMBS_GLSL}`)
-					.replace(
-						"#include <beginnormal_vertex>",
-						`#include <beginnormal_vertex>
-						float flipperAngle = pengwuFlipperAngle(position);
-						objectNormal = pengwuHinge(objectNormal, vec2(0.0), flipperAngle);`,
-					)
-					.replace(
-						"#include <begin_vertex>",
-						`#include <begin_vertex>
-						transformed = pengwuHinge(transformed, vec2(sign(position.x) * 0.47, 0.04), flipperAngle);
-						transformed.y += (position.x > 0.0 ? uFoot.y : uFoot.x) * pengwuFootWeight(position);`,
-					);
-			};
-			material.customProgramCacheKey = () => "pengwu-limbs";
-			material.needsUpdate = true;
+	// Idle and walk loop underneath everything, cross-faded by the gait.
+	useEffect(() => {
+		scene.traverse((object) => {
+			// Skinned poses (slides, waves) reach outside the rest bounds.
+			if (object instanceof THREE.SkinnedMesh) object.frustumCulled = false;
 		});
-	}, [gltf, rig]);
+		for (const name of ["Idle", "Walk"]) {
+			const action = actions.get(name);
+			action?.setEffectiveWeight(name === "Idle" ? 1 : 0).play();
+		}
+		return () => {
+			mixer.stopAllAction();
+		};
+	}, [scene, actions, mixer]);
 
 	// Map out the walkable ice once the berg has settled.
 	useEffect(() => {
@@ -168,15 +188,26 @@ export function PudgyPenguin({
 		);
 	};
 
-	const startHop = (text?: string) => {
+	const react = (text?: string, fromClick = false) => {
 		hasInteracted.current = true;
+		const ai = brain.current;
 		if (hop.current.start >= 0 && !hop.current.landed) return; // mid-air
-		hop.current.pending = true;
-		hop.current.landed = false;
-		brain.current.gesture = null;
 		const next = text ?? MESSAGES[messageIndex.current % MESSAGES.length];
 		if (!text) messageIndex.current += 1;
+		if (ai.mode === "slide") {
+			say(next); // too busy sliding to hop
+			return;
+		}
+		if (fromClick) ai.clicks += 1;
+		// Every fifth poke earns a dance instead of a hop.
+		if (fromClick && ai.clicks % 5 === 0 && !reduceMotion) {
+			say("Dance break!");
+			ai.queued = "Dance";
+			return;
+		}
 		say(next);
+		hop.current.pending = true;
+		hop.current.landed = false;
 	};
 
 	// One-time nudge so visitors know the penguin is interactive.
@@ -189,13 +220,27 @@ export function PudgyPenguin({
 		return () => clearTimeout(t);
 	}, [introDone]);
 
-	// biome-ignore lint/correctness/useExhaustiveDependencies: `startHop` only touches refs and state setters
-	useEffect(() => penguinBus.subscribe((cmd) => startHop(cmd.say)), []);
+	// biome-ignore lint/correctness/useExhaustiveDependencies: `react` only touches refs and state setters
+	useEffect(() => penguinBus.subscribe((cmd) => react(cmd.say)), []);
 	useEffect(() => () => clearTimeout(bubbleTimer.current), []);
 
 	const onClick = (e: ThreeEvent<MouseEvent>) => {
 		e.stopPropagation();
-		startHop();
+		react(undefined, true);
+	};
+
+	const playMove = (name: Move) => {
+		const ai = brain.current;
+		const action = actions.get(name);
+		if (!action) return 0;
+		if (ai.move && ai.move !== name) actions.get(ai.move)?.stop();
+		action.reset();
+		action.setLoop(THREE.LoopOnce, 1);
+		action.clampWhenFinished = true;
+		action.setEffectiveWeight(0).play();
+		ai.move = name;
+		ai.lastMove = name;
+		return action.getClip().duration;
 	};
 
 	/** Somewhere new to waddle to, reachable in a straight line. */
@@ -219,47 +264,104 @@ export function PudgyPenguin({
 		return false;
 	};
 
-	useFrame((state, delta) => {
-		if (!walker.current || !root.current || !look.current || !body.current)
-			return;
-		const dt = Math.min(delta, 1 / 20);
-		const t = state.clock.getElapsedTime();
-		const smoothing = 1 - Math.exp(-8 * dt);
+	/** A direction with a clear run of ice for a belly slide. */
+	const pickSlide = (g: Ground) => {
 		const ai = brain.current;
-		const g = surface.current;
+		const [hx, , hz] = position;
+		for (let attempt = 0; attempt < 10; attempt++) {
+			const heading = random(-Math.PI, Math.PI);
+			const reach = SLIDE_DISTANCE + 0.1;
+			const x = ai.x + Math.sin(heading) * reach;
+			const z = ai.z + Math.cos(heading) * reach;
+			if (Math.hypot(x, z) > ROAM_RADIUS) continue;
+			if (!g.clear(hx + ai.x, hz + ai.z, hx + x, hz + z)) continue;
+			ai.slide = { heading, fromX: ai.x, fromZ: ai.z, started: false };
+			return true;
+		}
+		return false;
+	};
 
+	const decide = (t: number, g: Ground | null) => {
+		const ai = brain.current;
+		const roll = Math.random();
+		if (roll < 0.45 && g && pickTarget(g)) {
+			ai.mode = "walk";
+			return;
+		}
+		if (roll < 0.57 && g && pickSlide(g)) {
+			ai.mode = "slide";
+			return;
+		}
+		if (roll > 0.92) {
+			ai.until = t + random(1.5, 3.5); // just stand there a while
+			return;
+		}
+		const options = IDLE_MOVES.filter(([m]) => m !== ai.lastMove);
+		let pick = random(
+			0,
+			options.reduce((sum, [, weight]) => sum + weight, 0),
+		);
+		let move = options[0][0];
+		for (const [option, weight] of options) {
+			move = option;
+			pick -= weight;
+			if (pick <= 0) break;
+		}
+		ai.until = t + playMove(move) + random(1.5, 3.5);
+	};
+
+	useFrame((state, delta) => {
+		const w = walker.current;
+		const r = root.current;
+		const lk = look.current;
+		const sp = spinner.current;
+		if (!w || !r || !lk || !sp) return;
+		const dt = Math.min(delta, 1 / 20);
+		const ai = brain.current;
+		ai.clock += dt;
+		const t = ai.clock;
+		const g = surface.current;
+		const smoothing = 1 - Math.exp(-8 * dt);
+		const alive = !reduceMotion && introDone;
+
+		// --- Requests from clicks and buttons ---------------------------
 		if (hop.current.pending) {
 			hop.current.pending = false;
 			hop.current.start = t;
+			if (!reduceMotion) playMove("Hop");
 		}
 		const h = hop.current.start >= 0 ? t - hop.current.start : -1;
-		const hopping = h >= 0;
+		if (h >= 0 && reduceMotion) hop.current.start = -1;
+		const hopping = h >= 0 && !reduceMotion;
+		if (ai.queued) {
+			if (ai.mode === "walk") ai.mode = "idle";
+			ai.until = t + playMove(ai.queued) + random(1.5, 3);
+			ai.queued = null;
+		}
 
 		// --- Decide what to do next -------------------------------------
-		const alive = !reduceMotion && introDone;
-		if (hovered) {
-			// Stop and pay attention to the visitor.
-			ai.mode = "idle";
-			ai.until = Math.max(ai.until, t + 1.2);
-		} else if (alive && ai.mode === "idle" && !hopping && t > ai.until) {
-			const roll = Math.random();
-			if (roll < 0.55 && g && pickTarget(g)) {
-				ai.mode = "walk";
-			} else if (roll < 0.85) {
-				const kinds: Gesture["kind"][] = ["flap", "look", "look", "peer"];
-				const kind = kinds[Math.floor(Math.random() * kinds.length)];
-				ai.gesture = { kind, start: t, dir: Math.random() < 0.5 ? -1 : 1 };
-				ai.until = t + GESTURE_LENGTH[kind] + random(1, 2.5);
-			} else {
-				ai.until = t + random(1.5, 3.5);
+		// Say hello to whoever hovers over it.
+		if (hovered && !ai.wasHovered && alive && ai.mode !== "slide") {
+			if (!ai.move && t > ai.waveReady) {
+				ai.mode = "idle";
+				playMove("Wave");
+				ai.waveReady = t + 8;
 			}
 		}
-		if (ai.gesture && t - ai.gesture.start > GESTURE_LENGTH[ai.gesture.kind]) {
-			ai.gesture = null;
+		ai.wasHovered = hovered;
+		if (hovered && ai.mode === "walk") ai.mode = "idle";
+		if (hovered) ai.until = Math.max(ai.until, t + 1.2);
+		else if (alive && ai.mode === "idle" && !ai.move && t > ai.until) {
+			decide(t, g);
 		}
 
 		// --- Move -------------------------------------------------------
 		let walking = false;
+		const turnTowards = (heading: number) => {
+			const turn = angleTo(ai.yaw, heading);
+			ai.yaw += Math.sign(turn) * Math.min(Math.abs(turn), TURN_SPEED * dt);
+			return turn;
+		};
 		if (ai.mode === "walk" && !hopping) {
 			const dx = ai.tx - ai.x;
 			const dz = ai.tz - ai.z;
@@ -268,11 +370,8 @@ export function PudgyPenguin({
 				ai.mode = "idle";
 				ai.until = t + random(2, 5);
 			} else {
-				const heading = Math.atan2(dx, dz);
-				const turn = angleTo(ai.yaw, heading);
-				ai.yaw += Math.sign(turn) * Math.min(Math.abs(turn), TURN_SPEED * dt);
 				// Shuffle round on the spot first, then set off.
-				const facing = Math.cos(turn);
+				const facing = Math.cos(turnTowards(Math.atan2(dx, dz)));
 				walking = true;
 				if (facing > 0.7) {
 					// Ease in and out of each leg so it doesn't skate.
@@ -282,137 +381,156 @@ export function PudgyPenguin({
 					ai.z += (dz / dist) * step;
 				}
 			}
-		} else if (!hopping) {
-			// Standing: face the camera, follow the cursor, glance around.
-			let target = REST_YAW + state.pointer.x * Math.PI * 0.08;
-			if (ai.gesture?.kind === "look") {
-				const k = (t - ai.gesture.start) / GESTURE_LENGTH.look;
-				target += ai.gesture.dir * 1.1 * envelope(k, 0.2);
+		} else if (ai.mode === "slide") {
+			const s = ai.slide;
+			const action = actions.get("Slide");
+			if (!s.started) {
+				// Line up, then flop.
+				walking = Math.abs(turnTowards(s.heading)) > 0.05;
+				if (!walking) {
+					s.started = true;
+					s.fromX = ai.x;
+					s.fromZ = ai.z;
+					playMove("Slide");
+				}
+			} else if (action) {
+				const u = clamp01(
+					(action.time - SLIDE_DIVE) / (SLIDE_GLIDE_END - SLIDE_DIVE),
+				);
+				const along = SLIDE_DISTANCE * (1 - (1 - u) ** 2);
+				ai.x = s.fromX + Math.sin(s.heading) * along;
+				ai.z = s.fromZ + Math.cos(s.heading) * along;
 			}
+		} else if (!hopping) {
+			// Standing: face the camera, drift a little with the cursor.
+			const target = REST_YAW + state.pointer.x * Math.PI * 0.04;
 			ai.yaw += angleTo(ai.yaw, target) * (1 - Math.exp(-5 * dt));
 		}
-
 		ai.gait = THREE.MathUtils.lerp(
 			ai.gait,
 			walking ? 1 : 0,
 			1 - Math.exp(-6 * dt),
 		);
-		// Keep stepping while turning on the spot, and finish the stride
-		// when stopping rather than freezing mid-step.
-		if (ai.gait > 0.01) ai.phase += Math.PI * 2 * GAIT_HZ * dt;
-		const step = Math.sin(ai.phase);
 
 		if (g) {
 			// Follow the ice up and down, relative to where it was placed.
 			const [hx, , hz] = position;
-			const ground = g.height(hx + ai.x, hz + ai.z);
+			const height = g.height(hx + ai.x, hz + ai.z);
 			const base = g.height(hx, hz);
-			if (Number.isFinite(ground) && Number.isFinite(base)) {
+			if (Number.isFinite(height) && Number.isFinite(base)) {
 				ai.y = THREE.MathUtils.lerp(
 					ai.y,
-					ground - base,
+					height - base,
 					1 - Math.exp(-12 * dt),
 				);
 			}
 		}
 
-		// --- Pose -------------------------------------------------------
-		const stand = 1 - ai.gait;
-		const lean = hovered ? 0.12 : 0;
-		let pitch =
-			(REST_PITCH - state.pointer.y * Math.PI * 0.05 + lean) * stand +
-			0.1 * ai.gait;
-		const roll3q = (REST_ROLL - state.pointer.x * Math.PI * 0.01) * stand;
-		if (ai.gesture?.kind === "peer") {
-			// Peek over at the water.
-			const k = (t - ai.gesture.start) / GESTURE_LENGTH.peer;
-			pitch += 0.35 * envelope(k, 0.3);
+		// --- Animation clips --------------------------------------------
+		let moveWeight = 0;
+		if (ai.move) {
+			const action = actions.get(ai.move);
+			const duration = action?.getClip().duration ?? 0;
+			if (!action?.isRunning() || action.time >= duration) {
+				action?.stop();
+				if (ai.move === "Slide") {
+					ai.mode = "idle";
+					ai.until = t + random(2, 4);
+				}
+				ai.move = null;
+			} else {
+				const [fadeIn, fadeOut] = FADES[ai.move];
+				moveWeight = clamp01(
+					Math.min(action.time / fadeIn, (duration - action.time) / fadeOut),
+				);
+				action.setEffectiveWeight(moveWeight);
+			}
 		}
-		look.current.rotation.set(
-			THREE.MathUtils.lerp(look.current.rotation.x, pitch, smoothing),
+		actions.get("Idle")?.setEffectiveWeight((1 - ai.gait) * (1 - moveWeight));
+		actions.get("Walk")?.setEffectiveWeight(ai.gait * (1 - moveWeight));
+
+		if (alive && t > ai.nextBlink) {
+			actions.get("Blink")?.reset().setLoop(THREE.LoopOnce, 1).play();
+			// Now and then a quick double blink.
+			ai.nextBlink = t + (Math.random() < 0.2 ? 0.35 : random(2.2, 5.5));
+		}
+		if (!reduceMotion) mixer.update(dt);
+		else if (head && headRest) head.quaternion.copy(headRest);
+
+		// --- Body -------------------------------------------------------
+		const sliding = ai.move === "Slide" ? moveWeight : 0;
+		const stand = 1 - Math.max(ai.gait, sliding);
+		lk.rotation.set(
+			THREE.MathUtils.lerp(
+				lk.rotation.x,
+				(REST_PITCH + (hovered ? 0.12 : 0)) * stand,
+				smoothing,
+			),
 			ai.yaw,
-			THREE.MathUtils.lerp(look.current.rotation.z, roll3q, smoothing),
+			THREE.MathUtils.lerp(lk.rotation.z, REST_ROLL * stand, smoothing),
 		);
 
-		// Idle breathing (squash around the feet).
-		const breathe = reduceMotion ? 0 : Math.sin(t * 2.4);
-		let sy = 1 + breathe * 0.018;
-		let sxz = 1 - breathe * 0.009;
 		let lift = 0;
 		let spin = 0;
-
-		// Flippers: a lazy sway at rest, out for balance when walking.
-		let flap =
-			(reduceMotion ? 0 : Math.sin(t * 1.6) * 0.05) +
-			0.32 * ai.gait +
-			(hovered ? 0.22 : 0);
-		let flapSwing = 0.14 * step * ai.gait;
-
-		if (ai.gesture?.kind === "flap") {
-			const k = (t - ai.gesture.start) / GESTURE_LENGTH.flap;
-			const beat = Math.abs(Math.sin(k * Math.PI * 3)) * (1 - k * 0.4);
-			flap += 0.9 * beat;
-			sy += 0.03 * beat;
-			flapSwing = 0;
-		}
-
-		if (h >= 0 && reduceMotion) {
-			// Reduced motion: no jump, just a quick happy squish.
-			const k = Math.min(h / 0.4, 1);
-			const s = Math.sin(k * Math.PI) * 0.08;
-			sy -= s;
-			sxz += s * 0.5;
-			if (k >= 1) hop.current.start = -1;
-		} else if (h >= 0) {
-			if (h < CROUCH) {
-				const k = easeOutCubic(h / CROUCH);
-				sy -= 0.18 * k;
-				sxz += 0.09 * k;
-				flap -= 0.08 * k;
-			} else if (h < CROUCH + AIR) {
+		if (hopping) {
+			if (h >= CROUCH && h < CROUCH + AIR) {
 				const k = (h - CROUCH) / AIR;
 				lift = 4 * k * (1 - k) * HOP_HEIGHT;
 				spin = easeInOutCubic(k) * Math.PI * 2;
-				const stretch = Math.max(0, 1 - k * 2.2) * 0.14;
-				sy += stretch;
-				sxz -= stretch * 0.5;
-				flap += Math.sin(k * Math.PI) * 1.15;
-			} else if (h < CROUCH + AIR + SETTLE) {
+			} else if (h >= CROUCH + AIR && h < CROUCH + AIR + SETTLE) {
 				if (!hop.current.landed) {
 					hop.current.landed = true;
-					bus.kick(1, t);
+					bus.kick(1, state.clock.getElapsedTime());
 				}
-				const k = (h - CROUCH - AIR) / SETTLE;
-				const s = Math.exp(-5 * k) * Math.cos(k * 16) * 0.16;
-				sy -= s;
-				sxz += s * 0.5;
-				flap += Math.exp(-5 * k) * Math.cos(k * 14) * 0.35;
-			} else {
+			} else if (h >= CROUCH + AIR + SETTLE) {
 				hop.current.start = -1;
 			}
 		}
-
-		// Waddle: rock onto one foot and lift the other, with a little bob.
-		const waddle = step * 0.15 * ai.gait;
-		const bob = Math.abs(step) * 0.025 * ai.gait;
-
-		const hoverScale = THREE.MathUtils.lerp(
-			root.current.scale.x,
-			hovered ? 1.05 : 1,
-			smoothing,
+		w.position.set(ai.x, ai.y, ai.z);
+		r.position.y = lift;
+		r.scale.setScalar(
+			THREE.MathUtils.lerp(r.scale.x, hovered ? 1.05 : 1, smoothing),
 		);
-		walker.current.position.set(ai.x, ai.y, ai.z);
-		root.current.scale.setScalar(hoverScale);
-		root.current.position.y = lift + bob;
-		body.current.rotation.set(0.06 * ai.gait, spin, waddle);
-		body.current.scale.set(sxz, sy, sxz);
+		sp.rotation.y = spin;
 
-		const flapSmoothing = 1 - Math.exp(-14 * dt);
-		ai.flapL = THREE.MathUtils.lerp(ai.flapL, flap - flapSwing, flapSmoothing);
-		ai.flapR = THREE.MathUtils.lerp(ai.flapR, flap + flapSwing, flapSmoothing);
-		rig.uFlap.value.set(ai.flapL, ai.flapR);
-		const foot = 0.1 * ai.gait;
-		rig.uFoot.value.set(Math.max(0, -step) * foot, Math.max(0, step) * foot);
+		// --- Head follows the cursor ------------------------------------
+		if (head?.parent) {
+			// Halfway between the viewer and a point under the cursor (about
+			// as far away as the penguin), so it engages with whoever's
+			// looking and glances after the pointer, without staring at the
+			// ice when the cursor sits down on the copy.
+			ray.setFromCamera(state.pointer, state.camera);
+			head.getWorldPosition(headPos);
+			lookAt
+				.copy(ray.ray.direction)
+				.multiplyScalar(state.camera.position.distanceTo(headPos))
+				.add(ray.ray.origin)
+				.lerp(state.camera.position, 0.5);
+			lk.worldToLocal(lookAt);
+			lk.worldToLocal(headPos);
+			lookAt.sub(headPos);
+			const yaw = THREE.MathUtils.clamp(
+				Math.atan2(lookAt.x, lookAt.z),
+				-1.1,
+				1.1,
+			);
+			const pitch = THREE.MathUtils.clamp(
+				-Math.atan2(lookAt.y, Math.hypot(lookAt.x, lookAt.z)),
+				-0.5,
+				0.15,
+			);
+			// Let the clips have the head while it's busy.
+			const want = hopping ? 0 : stand * (1 - moveWeight * 0.85);
+			const follow = 1 - Math.exp(-6 * dt);
+			ai.lookYaw = THREE.MathUtils.lerp(ai.lookYaw, yaw * want, follow);
+			ai.lookPitch = THREE.MathUtils.lerp(ai.lookPitch, pitch * want, follow);
+			// Turn in the look group's axes, then express that in the bone's.
+			lk.getWorldQuaternion(lookQ).invert();
+			head.parent.getWorldQuaternion(parentQ).premultiply(lookQ);
+			turnQ.setFromEuler(lookEuler.set(ai.lookPitch, ai.lookYaw, 0));
+			turnQ.premultiply(parentQ.clone().invert()).multiply(parentQ);
+			head.quaternion.premultiply(turnQ);
+		}
 	});
 
 	return (
@@ -420,20 +538,23 @@ export function PudgyPenguin({
 			<group ref={walker}>
 				<group ref={root}>
 					<group ref={look} rotation-order="YXZ">
-						{/* pivot at the feet so squash, stretch and waddle look grounded */}
-						<group ref={body} position={[0, -FOOT_OFFSET, 0]}>
+						<group ref={spinner}>
+							<primitive object={scene} scale={MODEL_SCALE} />
+							{/* Invisible hit capsule: raycasting the skinned mesh would
+							    skin every vertex on each pointer move. */}
 							{/* biome-ignore lint/a11y/noStaticElementInteractions: three.js object, not DOM; keyboard users get the same hop from the "Waddle this way" button */}
-							<primitive
-								object={gltf.scene}
-								scale={MODEL_SCALE}
-								position={[0, FOOT_OFFSET, 0]}
+							<mesh
+								visible={false}
+								position={[0, -0.02, 0]}
 								onClick={onClick}
 								onPointerOver={(e: ThreeEvent<PointerEvent>) => {
 									e.stopPropagation();
 									setHovered(true);
 								}}
 								onPointerOut={() => setHovered(false)}
-							/>
+							>
+								<capsuleGeometry args={[0.38, 0.52, 4, 12]} />
+							</mesh>
 						</group>
 					</group>
 				</group>
@@ -450,31 +571,6 @@ export function PudgyPenguin({
 		</group>
 	);
 }
-
-/**
- * Model-space masks for the flippers (thin plates on each side, hinged at
- * the shoulder) and feet (slabs under the body). Measured from the mesh.
- */
-const LIMBS_GLSL = /* glsl */ `
-uniform vec2 uFlap;
-uniform vec2 uFoot;
-float pengwuFlipperAngle(vec3 p) {
-	float w = smoothstep(0.49, 0.58, abs(p.x))
-		* (1.0 - smoothstep(0.14, 0.22, abs(p.z)))
-		* (1.0 - smoothstep(0.06, 0.14, p.y));
-	// Positive flap swings each flipper outwards and up.
-	return (p.x > 0.0 ? uFlap.y : -uFlap.x) * w;
-}
-vec3 pengwuHinge(vec3 v, vec2 pivot, float angle) {
-	vec2 d = v.xy - pivot;
-	float c = cos(angle);
-	float s = sin(angle);
-	return vec3(pivot + vec2(c * d.x - s * d.y, s * d.x + c * d.y), v.z);
-}
-float pengwuFootWeight(vec3 p) {
-	return (1.0 - smoothstep(-0.9, -0.8, p.y)) * smoothstep(0.03, 0.12, abs(p.x));
-}
-`;
 
 function SpeechBubble({
 	bubble,
@@ -496,4 +592,4 @@ function SpeechBubble({
 	);
 }
 
-useGLTF.preload("/pengwu/pengwu.gltf");
+useGLTF.preload(MODEL_URL);
