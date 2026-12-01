@@ -2,7 +2,9 @@ import { Environment, Sparkles } from "@react-three/drei";
 import { Canvas } from "@react-three/fiber";
 import { useInView, useReducedMotion } from "motion/react";
 import { Suspense, useRef, useState } from "react";
-import { IceBerg, PudgyPenguin } from "./Assets";
+import type * as THREE from "three";
+import { IceBerg } from "./Assets";
+import { PudgyPenguin } from "./Penguin";
 import { createFloatBus, FitToSlot, FloatingRig } from "./Utils";
 import { createWaterLevel, type Footprint, Water } from "./Water";
 
@@ -27,6 +29,7 @@ export function PengwuCanvas({
 	const wrapperRef = useRef<HTMLDivElement>(null);
 	const [bus] = useState(createFloatBus);
 	const [footprint, setFootprint] = useState<Footprint | null>(null);
+	const [berg, setBerg] = useState<THREE.Object3D | null>(null);
 	const [level] = useState(createWaterLevel);
 	const reduceMotion = useReducedMotion() ?? false;
 	// Stop rendering entirely once the hero is scrolled out of view.
@@ -88,11 +91,15 @@ export function PengwuCanvas({
 								waterY={WATER_Y}
 								level={level}
 								onFootprint={setFootprint}
+								onSurface={setBerg}
 							/>
 							<PudgyPenguin
-								position={[0.5, 2.5, 0.5]}
+								// Feet on the ice, where the camera saw the old floating
+								// spot standing, so it can walk without looking airborne.
+								position={[0.53, 2.27, -0.33]}
 								bus={bus}
 								reduceMotion={reduceMotion}
+								ground={berg}
 							/>
 						</FloatingRig>
 						{!reduceMotion && (
