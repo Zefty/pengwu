@@ -8,6 +8,8 @@ import * as THREE from "three";
 export type Ground = {
 	/** surface height under (x, z), or NaN off the ice */
 	height: (x: number, z: number) => number;
+	/** unit surface normal at (x, z), written into `out` */
+	normal: (x: number, z: number, out: THREE.Vector3) => THREE.Vector3;
 	/** whether the penguin can stand at (x, z) */
 	walkable: (x: number, z: number) => boolean;
 	/** whether every point on the straight line between two spots is walkable */
@@ -226,7 +228,15 @@ export function buildGround(
 		return true;
 	};
 
-	return { height, walkable, clear };
+	const normalAt = (x: number, z: number, out: THREE.Vector3) => {
+		const d = cell * 2;
+		const dx = height(x + d, z) - height(x - d, z);
+		const dz = height(x, z + d) - height(x, z - d);
+		if (!Number.isFinite(dx) || !Number.isFinite(dz)) return out.set(0, 1, 0);
+		return out.set(-dx, 2 * d, -dz).normalize();
+	};
+
+	return { height, normal: normalAt, walkable, clear };
 }
 
 const NEIGHBOURS = [

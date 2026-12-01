@@ -107,6 +107,14 @@ def foot_centres(co):
 # --------------------------------------------------------------------------
 
 
+WRIST = 0.45  # where the hand starts, as a fraction of the flipper
+
+
+def flipper_line(sign):
+    """Shoulder and tip of a flipper, measured from the mesh."""
+    return Vector((0.47 * sign, 0, 0.04)), Vector((0.66 * sign, 0, -0.32))
+
+
 def build_rig(mesh_obj):
     mesh = mesh_obj.data
     co = np.zeros(len(mesh.vertices) * 3, dtype=np.float32)
@@ -138,7 +146,12 @@ def build_rig(mesh_obj):
     bone("body", (0, 0, -0.95), (0, 0, 0.12), "root")
     bone("head", (0, 0, 0.12), (0, 0, 0.95), "body")
     for side, sign in (("L", 1), ("R", -1)):
-        bone(f"flipper.{side}", (0.47 * sign, 0, 0.04), (0.66 * sign, 0, -0.32), "body")
+        # Each flipper is an arm with a hand (its outer half), so it can bend
+        # at the wrist for waves, scratches and hands on hips.
+        shoulder, tip = flipper_line(sign)
+        wrist = shoulder.lerp(tip, WRIST)
+        bone(f"flipper.{side}", shoulder, wrist, "body")
+        bone(f"hand.{side}", wrist, tip, f"flipper.{side}").use_connect = True
         f = feet[side]
         bone(f"foot.{side}", (f.x, f.y + 0.1, -0.84), (f.x, f.y - 0.15, -0.9), "root")
         centre, _ = eyes[side]
@@ -158,7 +171,13 @@ def build_rig(mesh_obj):
     rest = 1 - flip - foot
     for side, sign in (("L", 1), ("R", -1)):
         on_side = (x * sign > 0).astype(np.float32)
-        weights[f"flipper.{side}"] = flip * on_side
+        # How far along the flipper each vertex is, shoulder 0 to tip 1.
+        shoulder, tip = flipper_line(sign)
+        axis = np.array(tip - shoulder)
+        along = ((co - np.array(shoulder)) @ axis) / (axis @ axis)
+        hand = smoothstep(WRIST - 0.12, WRIST + 0.15, along)
+        weights[f"flipper.{side}"] = flip * on_side * (1 - hand)
+        weights[f"hand.{side}"] = flip * on_side * hand
         weights[f"foot.{side}"] = foot * on_side
         centre, radius = eyes[side]
         d = np.linalg.norm(co - np.array(centre), axis=1)
@@ -202,10 +221,11 @@ def pose(pb, rot=None, loc=None, scale=None):
 def to_pose(bone, v):
     """Channel values from clips.py -> pose() arguments for this bone."""
     rot = [v.get("rx", 0.0), v.get("ry", 0.0), v.get("rz", 0.0)]
-    if bone.startswith("flipper."):
+    if bone.startswith(("flipper.", "hand.")):
         sign = 1 if bone.endswith(".L") else -1
         rot[0] -= v.get("fwd", 0.0)  # tip forwards
         rot[1] -= v.get("out", 0.0) * sign  # away from the body, and up
+        rot[2] -= v.get("swing", 0.0) * sign  # tip in towards the middle
     loc = (v.get("lx", 0.0), v.get("ly", 0.0), v.get("lz", 0.0))
     sq = v.get("sq", 0.0)
     scale = (1 - sq * 0.5, 1 - sq * 0.5, 1 + sq)

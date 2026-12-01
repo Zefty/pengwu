@@ -2,7 +2,7 @@ import { Environment, Sparkles } from "@react-three/drei";
 import { Canvas } from "@react-three/fiber";
 import { useInView, useReducedMotion } from "motion/react";
 import { Suspense, useRef, useState } from "react";
-import type * as THREE from "three";
+import * as THREE from "three";
 import { IceBerg } from "./Assets";
 import { PudgyPenguin } from "./Penguin";
 import { createFloatBus, FitToSlot, FloatingRig } from "./Utils";
@@ -31,6 +31,7 @@ export function PengwuCanvas({
 	const [footprint, setFootprint] = useState<Footprint | null>(null);
 	const [berg, setBerg] = useState<THREE.Object3D | null>(null);
 	const [level] = useState(createWaterLevel);
+	const [moonTarget] = useState(() => new THREE.Object3D());
 	const reduceMotion = useReducedMotion() ?? false;
 	// Stop rendering entirely once the hero is scrolled out of view.
 	const inView = useInView(wrapperRef, { root: containerRef, margin: "0px" });
@@ -38,6 +39,7 @@ export function PengwuCanvas({
 	return (
 		<div ref={wrapperRef} className="absolute inset-0 -z-10" aria-hidden>
 			<Canvas
+				shadows
 				frameloop={inView ? "always" : "never"}
 				dpr={[1, 1.75]}
 				// Content sits on top of the canvas, so listen on the scroll
@@ -62,12 +64,6 @@ export function PengwuCanvas({
 					{/* Dim fill only: at full strength the sunset IBL flattens the
 					    berg into a white blob and swallows the penguin's belly. */}
 					<Environment preset="sunset" environmentIntensity={0.35} />
-					{/* Moonlight key from the moon's side (upper right) for shape. */}
-					<directionalLight
-						position={[6, 7, 4]}
-						intensity={2.2}
-						color="#dce6ff"
-					/>
 					{/* Aurora rim from behind to separate edges from the sea. */}
 					<directionalLight
 						position={[-6, 3, -4]}
@@ -75,6 +71,27 @@ export function PengwuCanvas({
 						color="#9fe8ff"
 					/>
 					<FitToSlot slotId={slotId} horizonPoint={HORIZON_POINT}>
+						{/* Moonlight key from the moon's side (upper right) for shape;
+						    it lives with the scene so its shadow frame follows the
+						    berg wherever the layout puts it. */}
+						<primitive object={moonTarget} position={[0, 1.5, 0]} />
+						<directionalLight
+							position={[6, 8.5, 4]}
+							target={moonTarget}
+							intensity={2.2}
+							color="#dce6ff"
+							castShadow
+							shadow-mapSize={[1024, 1024]}
+							shadow-camera-left={-3}
+							shadow-camera-right={3}
+							shadow-camera-top={3}
+							shadow-camera-bottom={-3}
+							shadow-camera-near={2}
+							shadow-camera-far={20}
+							shadow-bias={-0.0004}
+							shadow-normalBias={0.02}
+							shadow-radius={4}
+						/>
 						{footprint && (
 							<Water
 								footprint={footprint}

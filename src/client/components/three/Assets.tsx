@@ -92,6 +92,8 @@ export function IceBerg({
 			const previous = object.material as THREE.Material;
 			object.material = createIceMaterial(level);
 			if (previous.userData.ice) previous.dispose();
+			// The penguin's shadow lands on the ice.
+			object.receiveShadow = true;
 			ice.push(object);
 		});
 

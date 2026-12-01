@@ -10,17 +10,34 @@ import type { FloatBus } from "./Utils";
 /** Rigged and animated by blender/pudgy/rig_pudgy.py. */
 const MODEL_URL = "/pengwu/pengwu.glb";
 
-const MESSAGES = [
-	"Noot noot!",
-	"Hire me, maybe?",
-	"TypeScript and .NET are my two flippers.",
-	"Fish-driven development.",
-	"Ship it, then nap.",
-	"Again! Again!",
-	"I've been told I'm a 10x waddler.",
+/** One-off clips from clips.py, played over the idle/walk loop. */
+type Move =
+	| "Wave"
+	| "Look"
+	| "Point"
+	| "Shrug"
+	| "Scratch"
+	| "Stretch"
+	| "Hips"
+	| "Hop"
+	| "Dance";
+
+/** What he says when clicked, and the gesture he says it with. */
+const LINES: [string, Move][] = [
+	["Noot noot!", "Hop"],
+	["Hire me, maybe?", "Point"],
+	["TypeScript and .NET are my two flippers.", "Shrug"],
+	["Fish-driven development.", "Scratch"],
+	["Ship it, then nap.", "Stretch"],
+	["Again! Again!", "Hop"],
+	["I've been told I'm a 10x waddler.", "Hips"],
 ];
 
 const MODEL_SCALE = 0.7;
+/** Model origin to soles, in scene units: leans and squashes pivot here. */
+const FOOT_OFFSET = 0.95 * MODEL_SCALE;
+/** Half the gap between the feet (scene units), to stand them on slopes. */
+const FOOT_SPREAD = 0.2 * MODEL_SCALE;
 
 // Hop timeline (seconds), matching HOP_* in blender/pudgy/clips.py, and peak
 // height. Kept low so the penguin stays clear of the nav.
@@ -29,16 +46,11 @@ const AIR = 0.5;
 const SETTLE = 0.5;
 const HOP_HEIGHT = 0.5;
 
-// Belly slide, matching SLIDE in clips.py: it glides between the dive and
-// the push back up, covering this much ice.
-const SLIDE_DIVE = 0.45;
-const SLIDE_GLIDE_END = 2.3;
-const SLIDE_DISTANCE = 0.7;
-
-// Standing pose: three-quarters on, leaning towards the camera above.
+// Standing pose: three-quarters on, upright with a slight lean towards the
+// camera above.
 const REST_YAW = (-45 * Math.PI) / 180;
-const REST_PITCH = (20 * Math.PI) / 180;
-const REST_ROLL = (10 * Math.PI) / 180;
+const REST_PITCH = (8 * Math.PI) / 180;
+const REST_ROLL = (4 * Math.PI) / 180;
 
 // Wandering: scene units per second (the Walk clip's stride is authored for
 // this speed, so its feet stay planted), how far from its spot it roams,
@@ -47,22 +59,26 @@ const WALK_SPEED = 0.32;
 const ROAM_RADIUS = 1.1;
 const TURN_SPEED = 3.2;
 
-/** One-off clips played over the idle/walk loop, with fade in/out (s). */
-type Move = "Wave" | "Flap" | "Look" | "Hop" | "Slide" | "Dance";
+/** Fade in / out (s) for each move over the base loop. */
 const FADES: Record<Move, [number, number]> = {
-	Wave: [0.15, 0.25],
-	Flap: [0.1, 0.2],
+	Wave: [0.12, 0.25],
 	Look: [0.2, 0.3],
+	Point: [0.1, 0.25],
+	Shrug: [0.1, 0.25],
+	Scratch: [0.12, 0.3],
+	Stretch: [0.15, 0.35],
+	Hips: [0.12, 0.3],
 	Hop: [0.04, 0.15],
-	Slide: [0.15, 0.3],
 	Dance: [0.15, 0.25],
 };
-/** What it gets up to when idle, and how often (relative). */
+/** What he gets up to when left alone, and how often (relative). */
 const IDLE_MOVES: [Move, number][] = [
-	["Look", 0.4],
-	["Flap", 0.25],
-	["Wave", 0.2],
-	["Dance", 0.15],
+	["Look", 0.35],
+	["Stretch", 0.15],
+	["Hips", 0.15],
+	["Scratch", 0.15],
+	["Shrug", 0.1],
+	["Dance", 0.1],
 ];
 
 // Gaze: how far the head turns before the body has to help (rad).
@@ -84,6 +100,9 @@ const turnQ = new THREE.Quaternion();
 const parentInvQ = new THREE.Quaternion();
 const gazeTarget = new THREE.Vector3();
 const gazeFrom = new THREE.Vector3();
+const footUp = new THREE.Vector3();
+const groundNormal = new THREE.Vector3();
+const UP = new THREE.Vector3(0, 1, 0);
 const lookEuler = new THREE.Euler(0, 0, 0, "YXZ");
 
 export function PudgyPenguin({
@@ -103,6 +122,7 @@ export function PudgyPenguin({
 	const walker = useRef<THREE.Group>(null);
 	const root = useRef<THREE.Group>(null);
 	const look = useRef<THREE.Group>(null);
+	const blob = useRef<THREE.Mesh>(null);
 	const hop = useRef({ start: -1, landed: false, pending: false });
 	const messageIndex = useRef(0);
 	const bubbleTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
@@ -111,7 +131,7 @@ export function PudgyPenguin({
 	const brain = useRef({
 		/** seconds of penguin time (pauses with the canvas) */
 		clock: 0,
-		mode: "idle" as "idle" | "walk" | "slide",
+		mode: "idle" as "idle" | "walk",
 		/** when the current idle spell ends */
 		until: 4,
 		/** offset from home, where it's heading, and its height on the ice */
@@ -127,7 +147,6 @@ export function PudgyPenguin({
 		lastMove: null as Move | null,
 		/** a move asked for from outside the frame loop */
 		queued: null as Move | null,
-		slide: { heading: 0, fromX: 0, fromZ: 0, started: false },
 		nextBlink: 3,
 		waveReady: 0,
 		wasHovered: false,
@@ -153,7 +172,34 @@ export function PudgyPenguin({
 	// its sampled value changes, so the gaze turn layered on top must be
 	// undone before each update or it compounds frame after frame.
 	const [headPose] = useState(() => head?.quaternion.clone());
-
+	// Feet get the same treatment: lifted onto sloping ice after the clips.
+	const feet = useMemo(
+		() =>
+			(["foot.L", "foot.R"] as const).map((name) => {
+				const bone = scene.getObjectByName(name) ?? null;
+				return { bone, pose: bone?.position.clone() ?? new THREE.Vector3() };
+			}),
+		[scene],
+	);
+	// Soft contact shadow under the feet, so he sits on the ice.
+	const blobMap = useMemo(() => {
+		const canvas = document.createElement("canvas");
+		canvas.width = canvas.height = 64;
+		const ctx = canvas.getContext("2d");
+		if (ctx) {
+			const g = ctx.createRadialGradient(32, 32, 0, 32, 32, 32);
+			g.addColorStop(0, "rgba(10,20,40,1)");
+			g.addColorStop(0.5, "rgba(10,20,40,0.55)");
+			g.addColorStop(1, "rgba(10,20,40,0)");
+			ctx.fillStyle = g;
+			ctx.fillRect(0, 0, 64, 64);
+		}
+		return new THREE.CanvasTexture(canvas);
+	}, []);
+	const blobGeometry = useMemo(
+		() => new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2),
+		[],
+	);
 	const [hovered, setHovered] = useState(false);
 	// Text stays mounted while the bubble fades out; `open` drives visibility.
 	const [bubble, setBubble] = useState({ id: 0, text: "", open: false });
@@ -171,8 +217,10 @@ export function PudgyPenguin({
 	// gait and the one-off moves take over from it.
 	useEffect(() => {
 		scene.traverse((object) => {
-			// Skinned poses (slides, waves) reach outside the rest bounds.
-			if (object instanceof THREE.SkinnedMesh) object.frustumCulled = false;
+			if (!(object instanceof THREE.SkinnedMesh)) return;
+			// Skinned poses (waves, stretches) reach outside the rest bounds.
+			object.frustumCulled = false;
+			object.castShadow = true;
 		});
 		const idle = actions.get("Idle");
 		if (idle) {
@@ -214,22 +262,20 @@ export function PudgyPenguin({
 		hasInteracted.current = true;
 		const ai = brain.current;
 		if (hop.current.start >= 0 && !hop.current.landed) return; // mid-air
-		const next = text ?? MESSAGES[messageIndex.current % MESSAGES.length];
-		if (!text) messageIndex.current += 1;
-		if (ai.mode === "slide") {
-			say(next); // too busy sliding to hop
-			return;
-		}
+		let [line, move] = LINES[messageIndex.current % LINES.length];
+		if (text) [line, move] = [text, "Hop"];
+		else messageIndex.current += 1;
 		if (fromClick) ai.clicks += 1;
-		// Every fifth poke earns a dance instead of a hop.
-		if (fromClick && ai.clicks % 5 === 0 && !reduceMotion) {
-			say("Dance break!");
-			ai.queued = "Dance";
-			return;
+		// Every fifth poke earns a dance.
+		if (fromClick && ai.clicks % 5 === 0)
+			[line, move] = ["Dance break!", "Dance"];
+		say(line);
+		if (move === "Hop") {
+			hop.current.pending = true;
+			hop.current.landed = false;
+		} else if (!reduceMotion) {
+			ai.queued = move;
 		}
-		say(next);
-		hop.current.pending = true;
-		hop.current.landed = false;
 	};
 
 	// One-time nudge so visitors know the penguin is interactive.
@@ -288,23 +334,6 @@ export function PudgyPenguin({
 		return false;
 	};
 
-	/** A direction with a clear run of ice for a belly slide. */
-	const pickSlide = (g: Ground) => {
-		const ai = brain.current;
-		const [hx, , hz] = position;
-		for (let attempt = 0; attempt < 10; attempt++) {
-			const heading = random(-Math.PI, Math.PI);
-			const reach = SLIDE_DISTANCE + 0.1;
-			const x = ai.x + Math.sin(heading) * reach;
-			const z = ai.z + Math.cos(heading) * reach;
-			if (Math.hypot(x, z) > ROAM_RADIUS) continue;
-			if (!g.clear(hx + ai.x, hz + ai.z, hx + x, hz + z)) continue;
-			ai.slide = { heading, fromX: ai.x, fromZ: ai.z, started: false };
-			return true;
-		}
-		return false;
-	};
-
 	const decide = (t: number, g: Ground | null) => {
 		const ai = brain.current;
 		const roll = Math.random();
@@ -312,11 +341,7 @@ export function PudgyPenguin({
 			ai.mode = "walk";
 			return;
 		}
-		if (roll < 0.57 && g && pickSlide(g)) {
-			ai.mode = "slide";
-			return;
-		}
-		if (roll > 0.92) {
+		if (roll > 0.9) {
 			ai.until = t + random(1.5, 3.5); // just stand there a while
 			return;
 		}
@@ -339,9 +364,7 @@ export function PudgyPenguin({
 		(window as unknown as { __pengwu?: unknown }).__pengwu = {
 			brain,
 			play: (move: Move) => {
-				const g = surface.current;
-				if (move !== "Slide") brain.current.queued = move;
-				else if (g && pickSlide(g)) brain.current.mode = "slide";
+				brain.current.queued = move;
 			},
 			walkTo: (x: number, z: number) => {
 				Object.assign(brain.current, { tx: x, tz: z, mode: "walk" });
@@ -398,7 +421,7 @@ export function PudgyPenguin({
 
 		// --- Decide what to do next -------------------------------------
 		// Say hello to whoever hovers over it.
-		if (hovered && !ai.wasHovered && alive && ai.mode !== "slide") {
+		if (hovered && !ai.wasHovered && alive) {
 			if (!ai.move && t > ai.waveReady) {
 				ai.mode = "idle";
 				playMove("Wave");
@@ -440,26 +463,6 @@ export function PudgyPenguin({
 					speed = step / dt;
 				}
 			}
-		} else if (ai.mode === "slide") {
-			const s = ai.slide;
-			const action = actions.get("Slide");
-			if (!s.started) {
-				// Line up, then flop.
-				walking = Math.abs(turnTowards(s.heading)) > 0.05;
-				if (!walking) {
-					s.started = true;
-					s.fromX = ai.x;
-					s.fromZ = ai.z;
-					playMove("Slide");
-				}
-			} else if (action) {
-				const u = clamp01(
-					(action.time - SLIDE_DIVE) / (SLIDE_GLIDE_END - SLIDE_DIVE),
-				);
-				const along = SLIDE_DISTANCE * (1 - (1 - u) ** 2);
-				ai.x = s.fromX + Math.sin(s.heading) * along;
-				ai.z = s.fromZ + Math.cos(s.heading) * along;
-			}
 		} else if (!hopping) {
 			// Standing: three-quarters on, turning part of the way towards
 			// wherever it's looking once the head alone can't reach.
@@ -474,17 +477,26 @@ export function PudgyPenguin({
 			1 - Math.exp(-6 * dt),
 		);
 
+		// Stand on the ice: the soles sit on the lower foot's spot and the
+		// uphill foot is lifted onto the slope (see below), relative to where
+		// he was placed.
+		let footLift = 0;
+		let uphill = 0;
 		if (g) {
-			// Follow the ice up and down, relative to where it was placed.
 			const [hx, , hz] = position;
-			const height = g.height(hx + ai.x, hz + ai.z);
+			const fx = Math.cos(ai.yaw) * FOOT_SPREAD;
+			const fz = -Math.sin(ai.yaw) * FOOT_SPREAD;
+			const left = g.height(hx + ai.x + fx, hz + ai.z + fz);
+			const right = g.height(hx + ai.x - fx, hz + ai.z - fz);
 			const base = g.height(hx, hz);
-			if (Number.isFinite(height) && Number.isFinite(base)) {
+			if ([left, right, base].every(Number.isFinite)) {
 				ai.y = THREE.MathUtils.lerp(
 					ai.y,
-					height - base,
+					Math.min(left, right) - base,
 					1 - Math.exp(-12 * dt),
 				);
+				footLift = Math.abs(left - right);
+				uphill = left > right ? 0 : 1;
 			}
 		}
 
@@ -495,10 +507,6 @@ export function PudgyPenguin({
 			const duration = action?.getClip().duration ?? 0;
 			if (!action?.isRunning() || action.time >= duration) {
 				action?.stop();
-				if (ai.move === "Slide") {
-					ai.mode = "idle";
-					ai.until = t + random(2, 4);
-				}
 				ai.move = null;
 			} else {
 				const [fadeIn, fadeOut] = FADES[ai.move];
@@ -527,12 +535,13 @@ export function PudgyPenguin({
 		}
 		// Clean clip pose first (see headPose), then sample the clips.
 		if (head && headPose) head.quaternion.copy(headPose);
+		for (const foot of feet) foot.bone?.position.copy(foot.pose);
 		if (!reduceMotion) mixer.update(dt);
 		if (head && headPose) headPose.copy(head.quaternion);
+		for (const foot of feet) if (foot.bone) foot.pose.copy(foot.bone.position);
 
 		// --- Body -------------------------------------------------------
-		const sliding = ai.move === "Slide" ? moveWeight : 0;
-		const stand = 1 - Math.max(ai.gait, sliding);
+		const stand = 1 - ai.gait;
 		lk.rotation.set(
 			THREE.MathUtils.lerp(
 				lk.rotation.x,
@@ -562,6 +571,32 @@ export function PudgyPenguin({
 		r.scale.setScalar(
 			THREE.MathUtils.lerp(r.scale.x, hovered ? 1.05 : 1, smoothing),
 		);
+
+		// Lift the uphill foot by the slope between the feet, along the
+		// model's up as seen from the foot bone's parent.
+		const foot = feet[uphill].bone;
+		if (foot?.parent && footLift > 0.002 && !hopping) {
+			foot.parent.getWorldQuaternion(parentQ).invert();
+			lk.getWorldQuaternion(lookQ);
+			footUp
+				.copy(UP)
+				.applyQuaternion(lookQ)
+				.applyQuaternion(parentQ)
+				.multiplyScalar(footLift / MODEL_SCALE);
+			foot.position.add(footUp);
+		}
+
+		// Contact shadow: lies on the ice, fades and shrinks as he hops.
+		const shadow = blob.current;
+		if (shadow && g) {
+			const [hx, , hz] = position;
+			g.normal(hx + ai.x, hz + ai.z, groundNormal);
+			shadow.quaternion.setFromUnitVectors(UP, groundNormal);
+			const away = clamp01(lift / HOP_HEIGHT);
+			shadow.scale.set(0.9 * (1 - away * 0.35), 1, 0.75 * (1 - away * 0.35));
+			(shadow.material as THREE.MeshBasicMaterial).opacity =
+				0.55 * (1 - away * 0.6);
+		}
 
 		// --- Gaze -------------------------------------------------------
 		if (head?.parent) {
@@ -623,24 +658,41 @@ export function PudgyPenguin({
 	return (
 		<group ref={home} position={position}>
 			<group ref={walker}>
-				<group ref={root}>
-					<group ref={look} rotation-order="YXZ">
-						<primitive object={scene} scale={MODEL_SCALE} />
-						{/* Invisible hit capsule: raycasting the skinned mesh would
+				{/* Everything below pivots at the soles, so leaning, squashing
+				    and the hover pop keep his feet on the ice. */}
+				<group position={[0, -FOOT_OFFSET, 0]}>
+					<mesh ref={blob} geometry={blobGeometry} position={[0, 0.035, 0]}>
+						<meshBasicMaterial
+							map={blobMap}
+							transparent
+							depthWrite={false}
+							polygonOffset
+							polygonOffsetFactor={-2}
+						/>
+					</mesh>
+					<group ref={root}>
+						<group ref={look} rotation-order="YXZ">
+							<primitive
+								object={scene}
+								scale={MODEL_SCALE}
+								position={[0, FOOT_OFFSET, 0]}
+							/>
+							{/* Invisible hit capsule: raycasting the skinned mesh would
 						    skin every vertex on each pointer move. */}
-						{/* biome-ignore lint/a11y/noStaticElementInteractions: three.js object, not DOM; keyboard users get the same hop from the "Waddle this way" button */}
-						<mesh
-							visible={false}
-							position={[0, -0.02, 0]}
-							onClick={onClick}
-							onPointerOver={(e: ThreeEvent<PointerEvent>) => {
-								e.stopPropagation();
-								setHovered(true);
-							}}
-							onPointerOut={() => setHovered(false)}
-						>
-							<capsuleGeometry args={[0.38, 0.52, 4, 12]} />
-						</mesh>
+							{/* biome-ignore lint/a11y/noStaticElementInteractions: three.js object, not DOM; keyboard users get the same hop from the "Waddle this way" button */}
+							<mesh
+								visible={false}
+								position={[0, FOOT_OFFSET - 0.02, 0]}
+								onClick={onClick}
+								onPointerOver={(e: ThreeEvent<PointerEvent>) => {
+									e.stopPropagation();
+									setHovered(true);
+								}}
+								onPointerOut={() => setHovered(false)}
+							>
+								<capsuleGeometry args={[0.38, 0.52, 4, 12]} />
+							</mesh>
+						</group>
 					</group>
 				</group>
 				{/* Outside the hopping group so the bubble stays put and readable. */}
