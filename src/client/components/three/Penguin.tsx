@@ -22,17 +22,17 @@ const MESSAGES = [
 
 const MODEL_SCALE = 0.7;
 
-// Hop timeline (seconds), matching the Hop clip, and peak height. Kept low
-// so the penguin stays clear of the nav with the berg near the top.
-const CROUCH = 0.14;
-const AIR = 0.55;
+// Hop timeline (seconds), matching HOP_* in blender/pudgy/clips.py, and peak
+// height. Kept low so the penguin stays clear of the nav.
+const CROUCH = 0.16;
+const AIR = 0.5;
 const SETTLE = 0.5;
 const HOP_HEIGHT = 0.5;
 
-// Belly slide, matching SLIDE in the rig script: it glides between the dive
-// and the push back up, covering this much ice.
-const SLIDE_DIVE = 0.55;
-const SLIDE_GLIDE_END = 2.2;
+// Belly slide, matching SLIDE in clips.py: it glides between the dive and
+// the push back up, covering this much ice.
+const SLIDE_DIVE = 0.45;
+const SLIDE_GLIDE_END = 2.3;
 const SLIDE_DISTANCE = 0.7;
 
 // Standing pose: three-quarters on, leaning towards the camera above.
@@ -40,8 +40,9 @@ const REST_YAW = (-45 * Math.PI) / 180;
 const REST_PITCH = (20 * Math.PI) / 180;
 const REST_ROLL = (10 * Math.PI) / 180;
 
-// Wandering: scene units per second, how far from its spot it roams, and
-// how fast it turns (rad/s).
+// Wandering: scene units per second (the Walk clip's stride is authored for
+// this speed, so its feet stay planted), how far from its spot it roams,
+// and how fast it turns (rad/s).
 const WALK_SPEED = 0.32;
 const ROAM_RADIUS = 1.1;
 const TURN_SPEED = 3.2;
@@ -64,8 +65,10 @@ const IDLE_MOVES: [Move, number][] = [
 	["Dance", 0.15],
 ];
 
-const easeInOutCubic = (t: number) =>
-	t < 0.5 ? 4 * t * t * t : 1 - (-2 * t + 2) ** 3 / 2;
+// Gaze: how far the head turns before the body has to help (rad).
+const HEAD_YAW_LIMIT = 0.55;
+const HEAD_PITCH_UP = 0.35;
+const HEAD_PITCH_DOWN = 0.12;
 /** shortest signed angle from `from` to `to` */
 const angleTo = (from: number, to: number) =>
 	Math.atan2(Math.sin(to - from), Math.cos(to - from));
@@ -78,6 +81,9 @@ const lookAt = new THREE.Vector3();
 const lookQ = new THREE.Quaternion();
 const parentQ = new THREE.Quaternion();
 const turnQ = new THREE.Quaternion();
+const parentInvQ = new THREE.Quaternion();
+const gazeTarget = new THREE.Vector3();
+const gazeFrom = new THREE.Vector3();
 const lookEuler = new THREE.Euler(0, 0, 0, "YXZ");
 
 export function PudgyPenguin({
@@ -97,7 +103,6 @@ export function PudgyPenguin({
 	const walker = useRef<THREE.Group>(null);
 	const root = useRef<THREE.Group>(null);
 	const look = useRef<THREE.Group>(null);
-	const spinner = useRef<THREE.Group>(null);
 	const hop = useRef({ start: -1, landed: false, pending: false });
 	const messageIndex = useRef(0);
 	const bubbleTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
@@ -129,6 +134,11 @@ export function PudgyPenguin({
 		clicks: 0,
 		lookYaw: 0,
 		lookPitch: 0,
+		/** where it last wanted to look, to blink on big glances */
+		gazeYaw: REST_YAW,
+		lastBlink: 0,
+		/** blinks timed to a move (e.g. on each head turn of Look) */
+		blinkAt: [] as number[],
 	});
 
 	const [mixer] = useState(() => new THREE.AnimationMixer(scene));
@@ -139,6 +149,10 @@ export function PudgyPenguin({
 	}, [animations, mixer]);
 	const head = useMemo(() => scene.getObjectByName("head") ?? null, [scene]);
 	const [headRest] = useState(() => head?.quaternion.clone());
+	// The head's pose as the clips left it. The mixer only writes a bone when
+	// its sampled value changes, so the gaze turn layered on top must be
+	// undone before each update or it compounds frame after frame.
+	const [headPose] = useState(() => head?.quaternion.clone());
 
 	const [hovered, setHovered] = useState(false);
 	// Text stays mounted while the bubble fades out; `open` drives visibility.
@@ -148,20 +162,28 @@ export function PudgyPenguin({
 	// Html would otherwise mount into the event source (the scroll viewport)
 	// and stay pinned on screen; keep it next to the canvas so it scrolls away.
 	const gl = useThree((s) => s.gl);
+	const camera = useThree((s) => s.camera);
 	const [bubblePortal] = useState(() => ({
 		current: gl.domElement.parentElement as HTMLElement,
 	}));
 
-	// Idle and walk loop underneath everything, cross-faded by the gait.
+	// Breathing layers on top of everything; the walk loop fades in with the
+	// gait and the one-off moves take over from it.
 	useEffect(() => {
 		scene.traverse((object) => {
 			// Skinned poses (slides, waves) reach outside the rest bounds.
 			if (object instanceof THREE.SkinnedMesh) object.frustumCulled = false;
 		});
-		for (const name of ["Idle", "Walk"]) {
-			const action = actions.get(name);
-			action?.setEffectiveWeight(name === "Idle" ? 1 : 0).play();
+		const idle = actions.get("Idle");
+		if (idle) {
+			const clip = idle.getClip();
+			if (clip.blendMode !== THREE.AdditiveAnimationBlendMode) {
+				THREE.AnimationUtils.makeClipAdditive(clip);
+			}
+			idle.blendMode = THREE.AdditiveAnimationBlendMode;
+			idle.play();
 		}
+		actions.get("Walk")?.setEffectiveWeight(0).play();
 		return () => {
 			mixer.stopAllAction();
 		};
@@ -240,6 +262,8 @@ export function PudgyPenguin({
 		action.setEffectiveWeight(0).play();
 		ai.move = name;
 		ai.lastMove = name;
+		// Animators blink on big head turns; Look turns at these times.
+		if (name === "Look") ai.blinkAt = [ai.clock + 0.08, ai.clock + 1.38];
 		return action.getClip().duration;
 	};
 
@@ -310,12 +334,45 @@ export function PudgyPenguin({
 		ai.until = t + playMove(move) + random(1.5, 3.5);
 	};
 
+	// Dev-only handle for scripted animation checks; stripped from builds.
+	if (import.meta.env.DEV) {
+		(window as unknown as { __pengwu?: unknown }).__pengwu = {
+			brain,
+			play: (move: Move) => {
+				const g = surface.current;
+				if (move !== "Slide") brain.current.queued = move;
+				else if (g && pickSlide(g)) brain.current.mode = "slide";
+			},
+			walkTo: (x: number, z: number) => {
+				Object.assign(brain.current, { tx: x, tz: z, mode: "walk" });
+			},
+			/** where the penguin's head is on screen, in CSS pixels */
+			onScreen: () => {
+				if (!head) return null;
+				const v = head.getWorldPosition(new THREE.Vector3()).project(camera);
+				const rect = gl.domElement.getBoundingClientRect();
+				return [
+					rect.left + ((v.x + 1) / 2) * rect.width,
+					rect.top + ((1 - v.y) / 2) * rect.height,
+				];
+			},
+			/** head's turn relative to its rest pose, in degrees */
+			headTwist: () =>
+				head && headRest
+					? THREE.MathUtils.radToDeg(head.quaternion.angleTo(headRest))
+					: null,
+			hold: () => {
+				brain.current.until = Number.POSITIVE_INFINITY;
+				brain.current.nextBlink = Number.POSITIVE_INFINITY;
+			},
+		};
+	}
+
 	useFrame((state, delta) => {
 		const w = walker.current;
 		const r = root.current;
 		const lk = look.current;
-		const sp = spinner.current;
-		if (!w || !r || !lk || !sp) return;
+		if (!w || !r || !lk) return;
 		const dt = Math.min(delta, 1 / 20);
 		const ai = brain.current;
 		ai.clock += dt;
@@ -357,6 +414,7 @@ export function PudgyPenguin({
 
 		// --- Move -------------------------------------------------------
 		let walking = false;
+		let speed = 0;
 		const turnTowards = (heading: number) => {
 			const turn = angleTo(ai.yaw, heading);
 			ai.yaw += Math.sign(turn) * Math.min(Math.abs(turn), TURN_SPEED * dt);
@@ -374,11 +432,12 @@ export function PudgyPenguin({
 				const facing = Math.cos(turnTowards(Math.atan2(dx, dz)));
 				walking = true;
 				if (facing > 0.7) {
-					// Ease in and out of each leg so it doesn't skate.
-					const speed = WALK_SPEED * Math.min(1, dist / 0.15 + 0.3);
-					const step = Math.min(dist, speed * dt * facing * ai.gait);
+					// Ease in and out of each leg.
+					const pace = WALK_SPEED * Math.min(1, dist / 0.15 + 0.3);
+					const step = Math.min(dist, pace * dt * facing * ai.gait);
 					ai.x += (dx / dist) * step;
 					ai.z += (dz / dist) * step;
+					speed = step / dt;
 				}
 			}
 		} else if (ai.mode === "slide") {
@@ -402,9 +461,12 @@ export function PudgyPenguin({
 				ai.z = s.fromZ + Math.cos(s.heading) * along;
 			}
 		} else if (!hopping) {
-			// Standing: face the camera, drift a little with the cursor.
-			const target = REST_YAW + state.pointer.x * Math.PI * 0.04;
-			ai.yaw += angleTo(ai.yaw, target) * (1 - Math.exp(-5 * dt));
+			// Standing: three-quarters on, turning part of the way towards
+			// wherever it's looking once the head alone can't reach.
+			const reach = angleTo(REST_YAW, ai.gazeYaw);
+			const excess =
+				Math.sign(reach) * Math.max(0, Math.abs(reach) - HEAD_YAW_LIMIT * 0.6);
+			ai.yaw += angleTo(ai.yaw, REST_YAW + excess) * (1 - Math.exp(-2.5 * dt));
 		}
 		ai.gait = THREE.MathUtils.lerp(
 			ai.gait,
@@ -446,16 +508,27 @@ export function PudgyPenguin({
 				action.setEffectiveWeight(moveWeight);
 			}
 		}
-		actions.get("Idle")?.setEffectiveWeight((1 - ai.gait) * (1 - moveWeight));
-		actions.get("Walk")?.setEffectiveWeight(ai.gait * (1 - moveWeight));
+		const walk = actions.get("Walk");
+		if (walk) {
+			walk.setEffectiveWeight(ai.gait * (1 - moveWeight));
+			// Step at the pace it's actually moving so planted feet don't
+			// skate; shuffle a little slower when turning on the spot.
+			walk.timeScale =
+				speed > 0 ? THREE.MathUtils.clamp(speed / WALK_SPEED, 0.5, 1.2) : 0.7;
+		}
 
-		if (alive && t > ai.nextBlink) {
+		const blinkDue = ai.blinkAt.length > 0 && t >= ai.blinkAt[0];
+		if (alive && (t > ai.nextBlink || blinkDue) && t - ai.lastBlink > 0.25) {
 			actions.get("Blink")?.reset().setLoop(THREE.LoopOnce, 1).play();
+			ai.lastBlink = t;
+			if (blinkDue) ai.blinkAt.shift();
 			// Now and then a quick double blink.
 			ai.nextBlink = t + (Math.random() < 0.2 ? 0.35 : random(2.2, 5.5));
 		}
+		// Clean clip pose first (see headPose), then sample the clips.
+		if (head && headPose) head.quaternion.copy(headPose);
 		if (!reduceMotion) mixer.update(dt);
-		else if (head && headRest) head.quaternion.copy(headRest);
+		if (head && headPose) headPose.copy(head.quaternion);
 
 		// --- Body -------------------------------------------------------
 		const sliding = ai.move === "Slide" ? moveWeight : 0;
@@ -471,12 +544,10 @@ export function PudgyPenguin({
 		);
 
 		let lift = 0;
-		let spin = 0;
 		if (hopping) {
 			if (h >= CROUCH && h < CROUCH + AIR) {
 				const k = (h - CROUCH) / AIR;
 				lift = 4 * k * (1 - k) * HOP_HEIGHT;
-				spin = easeInOutCubic(k) * Math.PI * 2;
 			} else if (h >= CROUCH + AIR && h < CROUCH + AIR + SETTLE) {
 				if (!hop.current.landed) {
 					hop.current.landed = true;
@@ -491,9 +562,8 @@ export function PudgyPenguin({
 		r.scale.setScalar(
 			THREE.MathUtils.lerp(r.scale.x, hovered ? 1.05 : 1, smoothing),
 		);
-		sp.rotation.y = spin;
 
-		// --- Head follows the cursor ------------------------------------
+		// --- Gaze -------------------------------------------------------
 		if (head?.parent) {
 			// Halfway between the viewer and a point under the cursor (about
 			// as far away as the penguin), so it engages with whoever's
@@ -506,29 +576,46 @@ export function PudgyPenguin({
 				.multiplyScalar(state.camera.position.distanceTo(headPos))
 				.add(ray.ray.origin)
 				.lerp(state.camera.position, 0.5);
+			// Heading towards it in the walker's frame, where ai.yaw lives.
+			w.worldToLocal(gazeTarget.copy(lookAt));
+			w.worldToLocal(gazeFrom.copy(headPos));
+			gazeTarget.sub(gazeFrom);
+			const gaze = Math.atan2(gazeTarget.x, gazeTarget.z);
+			// A big change of target gets a blink, like a glance.
+			if (
+				Math.abs(angleTo(ai.gazeYaw, gaze)) > 0.6 &&
+				ai.blinkAt.length === 0 &&
+				t - ai.lastBlink > 1
+			) {
+				ai.blinkAt.push(t);
+			}
+			ai.gazeYaw += angleTo(ai.gazeYaw, gaze) * (1 - Math.exp(-4 * dt));
+			// The head covers what's left after the body's turn, within a
+			// comfortable neck range; pitch comes from the tilted look frame.
 			lk.worldToLocal(lookAt);
 			lk.worldToLocal(headPos);
 			lookAt.sub(headPos);
 			const yaw = THREE.MathUtils.clamp(
-				Math.atan2(lookAt.x, lookAt.z),
-				-1.1,
-				1.1,
+				angleTo(ai.yaw, ai.gazeYaw),
+				-HEAD_YAW_LIMIT,
+				HEAD_YAW_LIMIT,
 			);
 			const pitch = THREE.MathUtils.clamp(
 				-Math.atan2(lookAt.y, Math.hypot(lookAt.x, lookAt.z)),
-				-0.5,
-				0.15,
+				-HEAD_PITCH_UP,
+				HEAD_PITCH_DOWN,
 			);
 			// Let the clips have the head while it's busy.
 			const want = hopping ? 0 : stand * (1 - moveWeight * 0.85);
 			const follow = 1 - Math.exp(-6 * dt);
 			ai.lookYaw = THREE.MathUtils.lerp(ai.lookYaw, yaw * want, follow);
 			ai.lookPitch = THREE.MathUtils.lerp(ai.lookPitch, pitch * want, follow);
-			// Turn in the look group's axes, then express that in the bone's.
+			// Turn in the look group's axes, expressed in the bone's, on top of
+			// the clip pose restored above.
 			lk.getWorldQuaternion(lookQ).invert();
 			head.parent.getWorldQuaternion(parentQ).premultiply(lookQ);
 			turnQ.setFromEuler(lookEuler.set(ai.lookPitch, ai.lookYaw, 0));
-			turnQ.premultiply(parentQ.clone().invert()).multiply(parentQ);
+			turnQ.premultiply(parentInvQ.copy(parentQ).invert()).multiply(parentQ);
 			head.quaternion.premultiply(turnQ);
 		}
 	});
@@ -538,24 +625,22 @@ export function PudgyPenguin({
 			<group ref={walker}>
 				<group ref={root}>
 					<group ref={look} rotation-order="YXZ">
-						<group ref={spinner}>
-							<primitive object={scene} scale={MODEL_SCALE} />
-							{/* Invisible hit capsule: raycasting the skinned mesh would
-							    skin every vertex on each pointer move. */}
-							{/* biome-ignore lint/a11y/noStaticElementInteractions: three.js object, not DOM; keyboard users get the same hop from the "Waddle this way" button */}
-							<mesh
-								visible={false}
-								position={[0, -0.02, 0]}
-								onClick={onClick}
-								onPointerOver={(e: ThreeEvent<PointerEvent>) => {
-									e.stopPropagation();
-									setHovered(true);
-								}}
-								onPointerOut={() => setHovered(false)}
-							>
-								<capsuleGeometry args={[0.38, 0.52, 4, 12]} />
-							</mesh>
-						</group>
+						<primitive object={scene} scale={MODEL_SCALE} />
+						{/* Invisible hit capsule: raycasting the skinned mesh would
+						    skin every vertex on each pointer move. */}
+						{/* biome-ignore lint/a11y/noStaticElementInteractions: three.js object, not DOM; keyboard users get the same hop from the "Waddle this way" button */}
+						<mesh
+							visible={false}
+							position={[0, -0.02, 0]}
+							onClick={onClick}
+							onPointerOver={(e: ThreeEvent<PointerEvent>) => {
+								e.stopPropagation();
+								setHovered(true);
+							}}
+							onPointerOut={() => setHovered(false)}
+						>
+							<capsuleGeometry args={[0.38, 0.52, 4, 12]} />
+						</mesh>
 					</group>
 				</group>
 				{/* Outside the hopping group so the bubble stays put and readable. */}

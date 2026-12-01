@@ -2,16 +2,19 @@
 Rig and animate Pengwu, then export the web model.
 
     blender -b blender/pudgy/pudgy.blend --python blender/pudgy/rig_pudgy.py -- \
-        --out public/pengwu/pengwu.glb [--blend blender/pudgy/pudgy_rigged.blend] \
-        [--preview /tmp/previews]
+        --out public/pengwu/pengwu.glb [--blend pudgy_rigged.blend] \
+        [--preview /tmp/previews [--clips Walk,Wave]]
 
 pudgy.blend stays the untouched source mesh. This script adds a small
 skeleton (body, head, flippers, feet, eyelids), skins the mesh with weights
-measured from its shape, authors every animation clip as a function of time,
-and exports a single GLB. Re-run it after editing the mesh or any clip.
+measured from its shape, bakes the clips authored in clips.py and exports a
+single GLB. Re-run it after editing the mesh or any clip.
+
+--preview renders each clip (Workbench) to <dir>/<Clip>/NNNN.png for review,
+e.g. `ffmpeg -framerate 30 -i Walk/%04d.png walk.mp4`.
 
 Axes (Blender): the penguin faces -Y, up is +Z, its left is +X.
-Rotations below are in degrees about those armature axes:
+Rotations are in degrees about those armature axes:
   +X leans forward, +Y leans to its left, +Z turns to its left.
 """
 
@@ -24,6 +27,9 @@ import bpy
 import numpy as np
 from mathutils import Euler, Vector
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import clips  # noqa: E402
+
 FPS = 30
 
 
@@ -33,28 +39,13 @@ def parse_args():
     p.add_argument("--out", required=True)
     p.add_argument("--blend")
     p.add_argument("--preview")
+    p.add_argument("--clips", help="comma-separated clips to preview (default: all)")
     return p.parse_args(argv)
 
 
 def smoothstep(e0, e1, x):
     t = np.clip((x - e0) / (e1 - e0), 0.0, 1.0)
     return t * t * (3 - 2 * t)
-
-
-def ease(t):
-    """Smooth 0..1 for t in 0..1."""
-    t = min(max(t, 0.0), 1.0)
-    return t * t * (3 - 2 * t)
-
-
-def ramp(t, a, b):
-    """0 before a, eases to 1 by b."""
-    return ease((t - a) / (b - a)) if b > a else float(t >= a)
-
-
-def window(t, a, b, c, d):
-    """Eases 0→1 over [a, b], holds, then 1→0 over [c, d]."""
-    return ramp(t, a, b) * (1 - ramp(t, c, d))
 
 
 # --------------------------------------------------------------------------
@@ -208,180 +199,33 @@ def pose(pb, rot=None, loc=None, scale=None):
     pb.scale = local
 
 
-def flap(side, out=0.0, forward=0.0):
-    """Flipper rotation: `out` swings it away from the body and up,
-    `forward` swings the tip forwards."""
-    sign = 1 if side == "L" else -1
-    return (-forward, -out * sign, 0)
-
-
-def squash(s):
-    """Volume-ish preserving squash (s < 0) and stretch (s > 0)."""
-    return (1 - s * 0.5, 1 - s * 0.5, 1 + s)
-
-
-def clip_idle(t):
-    # 4 s loop: two slow breaths, a lazy flipper sway, a little head tilt.
-    b = math.sin(t / 4 * 2 * math.pi * 2)
-    sway = math.sin(t / 4 * 2 * math.pi)
-    return {
-        "body": dict(scale=squash(0.018 * b)),
-        "head": dict(rot=(1.5 * b, 3 * sway, 0)),
-        "flipper.L": dict(rot=flap("L", 5 + 4 * sway)),
-        "flipper.R": dict(rot=flap("R", 5 - 4 * sway)),
-    }
-
-
-WALK_CYCLE = 20 / FPS  # two steps
-
-
-def clip_walk(t):
-    p = t / WALK_CYCLE * 2 * math.pi
-    s = math.sin(p)  # > 0: leaning on the left foot, right foot up
-    lift_r = max(0.0, s)
-    lift_l = max(0.0, -s)
-    return {
-        "body": dict(rot=(5, 9 * s, 0), loc=(0, 0, 0.03 * abs(s))),
-        "head": dict(rot=(-3, -5 * s, 0)),
-        "flipper.L": dict(rot=flap("L", 24 + 8 * s, -12 * s)),
-        "flipper.R": dict(rot=flap("R", 24 - 8 * s, 12 * s)),
-        "foot.R": dict(rot=(-14 * lift_r, 0, 0), loc=(0, -0.04 * lift_r, 0.09 * lift_r)),
-        "foot.L": dict(rot=(-14 * lift_l, 0, 0), loc=(0, -0.04 * lift_l, 0.09 * lift_l)),
-    }
-
-
-def clip_wave(t):
-    # Raises its right flipper and waves hello.
-    up = window(t, 0.0, 0.28, 1.25, 1.6)
-    wag = math.sin((t - 0.28) * 2 * math.pi * 2.2) if 0.28 < t < 1.25 else 0
-    return {
-        "flipper.R": dict(rot=flap("R", 115 * up + 18 * wag * up, 10 * up)),
-        "flipper.L": dict(rot=flap("L", 8 * up)),
-        "head": dict(rot=(0, -9 * up, -6 * up)),
-        "body": dict(rot=(0, 4 * up, 0)),
-    }
-
-
-def clip_flap(t):
-    # Excited flapping with little bounces.
-    env = window(t, 0.0, 0.12, 0.85, 1.1)
-    beat = abs(math.sin(t * math.pi * 2 * 2.6))
-    return {
-        "flipper.L": dict(rot=flap("L", (15 + 60 * beat) * env)),
-        "flipper.R": dict(rot=flap("R", (15 + 60 * beat) * env)),
-        "body": dict(scale=squash(0.04 * beat * env), loc=(0, 0, 0.02 * beat * env)),
-        "head": dict(rot=(-6 * env, 0, 0)),
-    }
-
-
-def clip_look(t):
-    # Looks to its left, then right, curious head tilts on the way.
-    left = window(t, 0.15, 0.55, 1.2, 1.55)
-    right = window(t, 1.55, 1.95, 2.6, 3.0)
-    turn = 55 * left - 55 * right
-    tilt = 8 * left - 8 * right
-    return {
-        "head": dict(rot=(-4 * (left + right), tilt, turn)),
-        "body": dict(rot=(0, 0, turn * 0.15)),
-        "flipper.L": dict(rot=flap("L", 6 * right)),
-        "flipper.R": dict(rot=flap("R", 6 * left)),
-    }
-
-
-def clip_blink(t):
-    # Eyelids "close" by squashing the painted eyes flat.
-    shut = window(t, 0.0, 0.07, 0.1, 0.2)
-    return {
-        "eye.L": dict(scale=(1, 1, 1 - 0.88 * shut)),
-        "eye.R": dict(scale=(1, 1, 1 - 0.88 * shut)),
-    }
-
-
-# Matches the code's hop: 0.14 s crouch, 0.55 s in the air, 0.5 s settle.
-HOP_CROUCH, HOP_AIR, HOP_SETTLE = 0.14, 0.55, 0.5
-
-
-def clip_hop(t):
-    land = HOP_CROUCH + HOP_AIR
-    crouch = ramp(t, 0, HOP_CROUCH) * (1 - ramp(t, HOP_CROUCH, HOP_CROUCH + 0.08))
-    stretch = ramp(t, HOP_CROUCH, HOP_CROUCH + 0.06) * (1 - ramp(t, HOP_CROUCH + 0.06, HOP_CROUCH + 0.3))
-    k = (t - land) / HOP_SETTLE
-    settle = math.exp(-5 * k) * math.cos(k * 16) if t >= land else 0
-    air = window(t, HOP_CROUCH, HOP_CROUCH + 0.12, land - 0.1, land + 0.05)
-    return {
-        "body": dict(scale=squash(-0.18 * crouch + 0.14 * stretch - 0.16 * settle)),
-        "flipper.L": dict(rot=flap("L", -6 * crouch + 78 * air + 20 * settle)),
-        "flipper.R": dict(rot=flap("R", -6 * crouch + 78 * air + 20 * settle)),
-        "foot.L": dict(rot=(25 * air, 0, 0), loc=(0, 0, 0.05 * air)),
-        "foot.R": dict(rot=(25 * air, 0, 0), loc=(0, 0, 0.05 * air)),
-        "head": dict(rot=(8 * crouch - 10 * air + 6 * settle, 0, 0)),
-    }
-
-
-SLIDE = {"dive": 0.55, "glide_end": 2.2, "length": 3.0}
-
-
-def clip_slide(t):
-    # Belly slide: crouch, flop forward, paddle along, push back up. The code
-    # moves the penguin forward between `dive` and `glide_end`.
-    crouch = window(t, 0.0, 0.3, 0.45, 0.6)
-    down = window(t, 0.35, SLIDE["dive"], SLIDE["glide_end"], 2.65)
-    paddle = math.sin(t * 2 * math.pi * 3) * window(t, 0.7, 0.9, 1.9, 2.1)
-    pitch = 82 * down
-    return {
-        "root": dict(rot=(pitch, 0, 0), loc=(0, 0, 0.47 * math.sin(math.radians(pitch)))),
-        "body": dict(scale=squash(-0.12 * crouch)),
-        "head": dict(rot=(-38 * down + 6 * crouch, 0, 0)),
-        "flipper.L": dict(rot=flap("L", 14 * down - 4 * crouch, -40 * down)),
-        "flipper.R": dict(rot=flap("R", 14 * down - 4 * crouch, -40 * down)),
-        "foot.L": dict(rot=(30 * down + 22 * paddle, 0, 0)),
-        "foot.R": dict(rot=(30 * down - 22 * paddle, 0, 0)),
-    }
-
-
-def clip_dance(t):
-    # 2.4 s happy dance: sways on the beat, alternating flipper pumps.
-    env = window(t, 0.0, 0.15, 2.2, 2.4)
-    beat = t * 2 * math.pi * (5 / 2.4) / 2  # five sways
-    s = math.sin(beat)
-    bounce = abs(math.sin(beat))
-    return {
-        "body": dict(rot=(0, 11 * s * env, 8 * s * env), loc=(0, 0, 0.04 * bounce * env), scale=squash(0.03 * bounce * env)),
-        "head": dict(rot=(-5 * bounce * env, -6 * s * env, 0)),
-        "flipper.L": dict(rot=flap("L", (25 + 55 * max(0, s)) * env)),
-        "flipper.R": dict(rot=flap("R", (25 + 55 * max(0, -s)) * env)),
-        "foot.L": dict(loc=(0, 0, 0.06 * max(0, -s) * env)),
-        "foot.R": dict(loc=(0, 0, 0.06 * max(0, s) * env)),
-    }
-
-
-CLIPS = {
-    # name: (function, seconds)
-    "Idle": (clip_idle, 4.0),
-    "Walk": (clip_walk, WALK_CYCLE),
-    "Wave": (clip_wave, 1.6),
-    "Flap": (clip_flap, 1.1),
-    "Look": (clip_look, 3.0),
-    "Blink": (clip_blink, 0.2),
-    "Hop": (clip_hop, HOP_CROUCH + HOP_AIR + HOP_SETTLE),
-    "Slide": (clip_slide, SLIDE["length"]),
-    "Dance": (clip_dance, 2.4),
-}
+def to_pose(bone, v):
+    """Channel values from clips.py -> pose() arguments for this bone."""
+    rot = [v.get("rx", 0.0), v.get("ry", 0.0), v.get("rz", 0.0)]
+    if bone.startswith("flipper."):
+        sign = 1 if bone.endswith(".L") else -1
+        rot[0] -= v.get("fwd", 0.0)  # tip forwards
+        rot[1] -= v.get("out", 0.0) * sign  # away from the body, and up
+    loc = (v.get("lx", 0.0), v.get("ly", 0.0), v.get("lz", 0.0))
+    sq = v.get("sq", 0.0)
+    scale = (1 - sq * 0.5, 1 - sq * 0.5, 1 + sq)
+    if bone.startswith("eye."):
+        # Eyelids "close" by squashing the painted eye flat.
+        scale = (1, 1, 1 - 0.88 * v.get("lid", 0.0))
+    return dict(rot=rot, loc=loc, scale=scale)
 
 
 def bake_clips(arm):
     arm.animation_data_create()
-    for name, (fn, seconds) in CLIPS.items():
-        action = bpy.data.actions.new(name)
+    for clip in clips.CLIPS:
+        action = bpy.data.actions.new(clip.name)
         action.use_fake_user = True
         arm.animation_data.action = action
-        frames = round(seconds * FPS)
-        bones = fn(0).keys()
+        frames = round(clip.length * FPS)
         for f in range(frames + 1):
-            values = fn(f / FPS)
-            for bone_name in bones:
-                pb = arm.pose.bones[bone_name]
-                pose(pb, **values[bone_name])
+            for bone, values in clip.sample(f / FPS).items():
+                pb = arm.pose.bones[bone]
+                pose(pb, **to_pose(bone, values))
                 pb.keyframe_insert("rotation_quaternion", frame=f)
                 pb.keyframe_insert("location", frame=f)
                 pb.keyframe_insert("scale", frame=f)
@@ -433,54 +277,41 @@ def export(arm, mesh_obj, out):
     )
 
 
-def render_previews(arm, out_dir):
+def render_previews(arm, out_dir, only=None):
+    """Render every clip to PNG frames (Workbench, textured) for review:
+    <out_dir>/<Clip>/0000.png ... Join them into videos with ffmpeg."""
     out_dir = Path(out_dir)
-    out_dir.mkdir(parents=True, exist_ok=True)
     scene = bpy.context.scene
-    scene.render.engine = "CYCLES"
-    scene.cycles.samples = 12
-    scene.cycles.device = "CPU"
-    scene.render.resolution_x = scene.render.resolution_y = 320
-    scene.render.film_transparent = False
-    world = bpy.data.worlds.new("preview") if not scene.world else scene.world
-    scene.world = world
-    world.use_nodes = True
-    world.node_tree.nodes["Background"].inputs[0].default_value = (0.05, 0.07, 0.15, 1)
-    world.node_tree.nodes["Background"].inputs[1].default_value = 1.0
+    scene.render.engine = "BLENDER_WORKBENCH"
+    shading = scene.display.shading
+    shading.light = "STUDIO"
+    shading.color_type = "TEXTURE"
+    shading.show_shadows = True
+    scene.render.resolution_x, scene.render.resolution_y = 360, 360
+    scene.render.fps = FPS
     cam_data = bpy.data.cameras.new("preview")
     cam = bpy.data.objects.new("preview", cam_data)
     scene.collection.objects.link(cam)
-    cam.location = (1.5, -3.6, 0.9)
-    cam.rotation_euler = (math.radians(82), 0, math.radians(22))
-    cam_data.lens = 40
+    # Three-quarters from the front and above, like the site's camera.
+    cam.location = (1.9, -4.2, 1.6)
+    cam.rotation_euler = (math.radians(74), 0, math.radians(24))
+    cam_data.lens = 42
     scene.camera = cam
-    sun_data = bpy.data.lights.new("sun", "SUN")
-    sun_data.energy = 4
-    sun = bpy.data.objects.new("sun", sun_data)
-    sun.rotation_euler = (math.radians(50), 0, math.radians(30))
-    scene.collection.objects.link(sun)
-
-    shots = {
-        "Rest": [None],
-        "Walk": [0.0, 0.17, 0.5],
-        "Wave": [0.6],
-        "Flap": [0.1],
-        "Look": [0.9],
-        "Blink": [0.09],
-        "Hop": [0.1, 0.45, 0.72],
-        "Slide": [1.2],
-        "Dance": [0.3],
-    }
-    for name, times in shots.items():
-        for t in times:
-            arm.animation_data.action = None
-            for pb in arm.pose.bones:
-                pose(pb)
-            if t is not None:
-                arm.animation_data.action = bpy.data.actions[name]
-                scene.frame_set(round(t * FPS))
-            scene.render.filepath = str(out_dir / f"{name}-{t if t is not None else 0}.png")
+    # A floor for grounding.
+    bpy.ops.mesh.primitive_plane_add(size=6, location=(0, 0, -0.95))
+    for clip in clips.CLIPS:
+        if only and clip.name not in only:
+            continue
+        arm.animation_data.action = bpy.data.actions[clip.name]
+        for pb in arm.pose.bones:
+            pose(pb)
+        folder = out_dir / clip.name
+        folder.mkdir(parents=True, exist_ok=True)
+        for f in range(round(clip.length * FPS) + 1):
+            scene.frame_set(f)
+            scene.render.filepath = str(folder / f"{f:04d}.png")
             bpy.ops.render.render(write_still=True)
+    arm.animation_data.action = None
 
 
 def main():
@@ -495,7 +326,7 @@ def main():
     if args.blend:
         bpy.ops.wm.save_as_mainfile(filepath=str(Path(args.blend).resolve()), copy=True)
     if args.preview:
-        render_previews(arm, args.preview)
+        render_previews(arm, args.preview, args.clips and args.clips.split(","))
     print("RIG-DONE", args.out)
 
 
