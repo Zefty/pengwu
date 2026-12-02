@@ -1,5 +1,5 @@
 """
-Rebuild Pengwu's arms.
+Rebuild Pengwu's flippers.
 
 The source model's flippers are bumps on the sides of the body, fused to it
 along their whole length, so they can't move like arms: lifting one either
@@ -11,20 +11,22 @@ replaces them:
    in front of and behind the flipper.
 2. Remove the flipper and fill the body with smooth skin on that model: an
    evenly triangulated patch, eased into the skin round it.
-3. Build a new arm in its place, shaped like the original: a broad, flat,
-   leaf-shaped flipper hanging from the shoulder. Its top runs down the
-   body just under the skin and sweeps out, so the arm leaves the body at a
-   grazing angle; near the skin it is shaded like the skin. It grows out of
-   the body rather than sitting on it, with no rim or outline.
+3. Build a new flipper in its place, like a Pudgy Penguins plush's: one
+   solid, chunky lobe, broad where it meets the body and quickly tapering
+   to a soft, rounded tip. Its top runs down the body just under the skin
+   and sweeps out, so it leaves the body at a grazing angle; near the skin
+   it is shaded like the skin. It grows out of the body rather than sitting
+   on it, with no rim or outline.
 
-The arm is its own piece, so it lifts clear without stretching the body.
-The rig (rig_pudgy.py) turns it about a pivot under the shoulder; its buried
-top turns half as far, so it stays buried whatever the arm does.
+The flipper is its own piece, so it lifts clear without stretching the
+body. The rig (rig_pudgy.py) swings it whole about a pivot under the
+shoulder; only its buried top turns half as far, so it stays buried whatever
+the flipper does.
 
-Arm vertices carry an int attribute "arm" (+1 left, -1 right) and a float
-"arm_t" (distance along the arm from the shoulder pivot) for skinning;
-remodel_arms() returns points along each arm and where it bends, for the
-rig's bones and weights.
+Flipper vertices carry an int attribute "arm" (+1 left, -1 right) and a
+float "arm_t" (distance along the flipper from the shoulder pivot) for
+skinning; remodel_arms() returns points along each one and where its buried
+top lets go, for the rig's bones and weights.
 """
 
 import math
@@ -46,41 +48,37 @@ FIN_TOP = 0.34  # the old flipper blends into the neck by here
 BAND = 3  # rings of skin round each hole that ease into the new patch
 ARC = 0.5  # body radius, to turn angles into distances for triangulating
 
-# --- New arm (model units; the penguin is ~1.9 tall) -------------------------
+# --- New flipper (model units; the penguin is ~1.9 tall) ---------------------
 
 SHOULDER_Z = 0.12  # the shoulder's height, just under the neck
-# Up in the shoulder the arm runs down the body just under its skin (its
+# Up in the shoulder the flipper runs down the body just under its skin (its
 # outer face TUCK under it, TOP_ANGLE out from vertical), then sweeps out to
-# hang over SWEEP (distances along the arm from the shoulder). So it leaves
-# the body at a grazing angle and grows out of it, with no rim.
+# hang over SWEEP (distances along it from the shoulder). So it leaves the
+# body at a grazing angle and grows out of it, with no rim.
 TUCK = 0.006
 TOP_ANGLE = 12.0
 SWEEP = (0.0, 0.15)
-# The arm's outline seen from the side: circles (distance along the arm,
-# half-width) wrapped smoothly. The first sits up inside the body. Sized off
-# the original flipper and a little bigger (that one was fused to the body,
-# which bulked it out); the widest is ~0.36 across.
-OUTLINE = ((-0.05, 0.11), (0.19, 0.18), (0.58, 0.078))
-FLAT = 0.64  # thickness / width along the flipper: a chunky, rounded arm
-ROOT_FLAT = 0.42  # ... flatter where it comes out of the shoulder, so it
-ROOT_END = 0.22  # leaves the body at a graze, thickening by here
-TIP_ROUND = 0.85  # ... rounder at the tip
-INNER = 0.5  # the inside face is flatter than the outside, like a wing's
-# The arm hangs as close as it can with its tip (from CLEAR_FROM along it)
-# CLEARANCE off the belly; above that it presses into the body at rest, like
-# the original flipper's base, and comes away as it lifts.
-CLEAR_FROM = 0.45
+# The flipper's outline seen from the side: circles (distance along it,
+# half-width) wrapped smoothly. The first sits up inside the body. A plush
+# flipper: broad at the shoulder (~0.36 across), short, with a blunt tip.
+OUTLINE = ((-0.06, 0.11), (0.14, 0.18), (0.4, 0.095))
+FLAT = 0.72  # thickness / width: puffy, like a stuffed toy's
+ROOT_FLAT = 0.36  # ... flatter where it comes out of the shoulder, so it
+ROOT_END = 0.3  # leaves the body at a graze, filling out by here
+TIP_ROUND = 0.9  # ... and rounder still at the tip
+INNER = 0.6  # the inside face is flatter than the outside
+# The flipper hangs as close as it can with its tip (from CLEAR_FROM along
+# it) CLEARANCE off the belly; above that it presses into the body at rest,
+# like the original flipper's base, and comes away as it lifts.
+CLEAR_FROM = 0.36
 CLEARANCE = 0.004
 RINGS, SEGMENTS = 48, 28
-# Bending (distances along the arm): the arm's top, buried in the shoulder,
-# turns with a shoulder bone that goes half as far as the arm (so it stays
-# buried), blending into the arm's own turn over BEND: mostly inside the
-# body, so the arm comes out of the shoulder in one piece with only a little
-# rounding where it leaves the skin. The hand's share of the arm ramps in
-# over WRIST, so the flipper curls rather than kinks.
-BEND = (-0.06, 0.08)
-WRIST = (0.3, 0.52)
-# Within BLEND of the body's skin the arm is shaded like the skin (its
+# The flipper's buried top turns with a shoulder bone that goes half as far
+# as the flipper, so it stays buried, and blends into the flipper's own turn
+# over BEND (distances along it), all inside the body: everything that shows
+# moves as one solid piece.
+BEND = (-0.12, 0.0)
+# Within BLEND of the body's skin the flipper is shaded like the skin (its
 # normals ease into the body's), so where it grazes out of the shoulder no
 # outline shows.
 BLEND = 0.08
@@ -88,14 +86,12 @@ BLEND = 0.08
 
 @dataclass
 class Arm:
-    """Points on the arm's centre line at rest, for the rig's bones."""
+    """Points on a flipper's centre line at rest, for the rig's bones."""
 
-    pivot: Vector  # shoulder: where the arm bends out of the body
-    bent: Vector  # where the arm's turn is all its own (BEND[1])
-    wrist: Vector  # where the hand bone starts, in the WRIST ramp
+    pivot: Vector  # shoulder: where the flipper swings from
+    mid: Vector  # its broadest point (the shoulder bone's tail)
     tip: Vector
     bend: tuple  # BEND
-    ramp: tuple  # WRIST
 
 
 class BodySide:
@@ -461,14 +457,7 @@ def _add_arm(bm, uv, arm_layer, t_layer, sign, pivot, hang, skin_uv):
 
     length = OUTLINE[-1][0] + OUTLINE[-1][1]
     print(f"arm {sign:+d}: pivot {tuple(round(c, 3) for c in pivot)}, hang {math.degrees(hang):.1f}°, {len(faces)} faces")
-    return Arm(
-        pivot=pivot,
-        bent=line.at(BEND[1])[0],
-        wrist=line.at(WRIST[0] + 0.35 * (WRIST[1] - WRIST[0]))[0],
-        tip=line.at(length)[0],
-        bend=BEND,
-        ramp=WRIST,
-    )
+    return Arm(pivot=pivot, mid=line.at(OUTLINE[1][0])[0], tip=line.at(length)[0], bend=BEND)
 
 
 def _blend_normals(mesh, bodies):

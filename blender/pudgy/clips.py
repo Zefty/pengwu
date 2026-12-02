@@ -12,13 +12,14 @@ Channels (Blender armature axes; the penguin faces -Y, up is +Z):
               +rz turns to its left
   lx, ly, lz  model units. -ly is forwards
   sq          squash (< 0) and stretch (> 0), roughly volume preserving
-  out, fwd    arms (flipper.*) and hands (hand.*): swing away from the body
-              and up / tip forwards. A hand's angles add to its arm's.
-  swing       arms and hands: tip in towards the middle
+  out, fwd    flippers (flipper.*): swing away from the body and up / tip
+              forwards. Each is one solid piece swung from the shoulder.
+  swing       flippers: tip in towards the middle
   lid         eyes only: 0 open, 1 shut
 
-He acts like a cartoon person rather than a bird: arms swing when he walks,
-he waves from the wrist, points, shrugs, scratches his head.
+He acts like a cartoon person rather than a bird, the way a Pudgy Penguins
+plush might if it came to life: flippers swing when he walks, and he waves
+by flapping one, points, shrugs and scratches his head.
 
 Times shared with the site code (Penguin.tsx) are marked "keep in sync".
 """
@@ -112,7 +113,8 @@ class Clip:
 
 
 def both(part, delay=0.0, **channels):
-    """The same track on both arms ("flipper") or both hands ("hand")."""
+    """The same track on both sides: both flippers ("flipper") or both eyes
+    ("eye")."""
     return {
         f"{part}.L": Track(delay=delay, **channels),
         f"{part}.R": Track(delay=delay, **channels),
@@ -138,14 +140,13 @@ idle = Clip(
             rx=[(0, 0), (1.5, -2.0), (2.0, -2.0), (4.0, 0)],
             ry=[(0, 0), (2.0, -1.0), (4.0, 0)],
         ),
-        **both("flipper", delay=0.4, out=[(0, 0), (1.5, 2.5), (2.0, 2.5), (4.0, 0)]),
-        **both("hand", delay=0.55, out=[(0, 0), (1.5, 3.0), (2.0, 3.0), (4.0, 0)]),
+        **both("flipper", delay=0.4, out=[(0, 0), (1.5, 3.5), (2.0, 3.5), (4.0, 0)]),
     },
 )
 
 # --------------------------------------------------------------------------
 # Walk: an upright toddler walk. One cycle is two steps; the left foot lands
-# at 0. Arms swing opposite the legs, hands trail the arms.
+# at 0. Flippers swing opposite the legs and lift a little as he rises.
 # --------------------------------------------------------------------------
 
 WALK_CYCLE = 0.7  # keep in sync: WALK_SPEED in Penguin.tsx sets the stride
@@ -157,8 +158,10 @@ STRIDE = 0.32 / 0.7 * STEP
 # A gentle rock onto the planted foot (short legs), back through centre.
 _roll = [(0, 0), (0.08, 4), (0.18, 5), (0.3, 2), (STEP, 0)]
 _roll = _roll + [(t + STEP, -v) for t, v in _roll[1:]]
-# Left arm forwards as the right foot swings forwards, and vice versa.
+# Left flipper forwards as the right foot swings forwards, and vice versa,
+# lifting out a touch each time he rises over the planted foot.
 _arm_l = [(0, -24), (STEP, 24), (WALK_CYCLE, -24)]
+_arm_lift = [(0, 5), (0.18, 10), (STEP, 5), (STEP + 0.18, 10), (WALK_CYCLE, 5)]
 
 
 def _foot(delay):
@@ -192,11 +195,8 @@ walk = Clip(
             ry=scaled(_roll, -0.6),
             rx=[(0, -1), (0.08, 1), (0.2, -2), (STEP, -1), (STEP + 0.08, 1), (STEP + 0.2, -2), (WALK_CYCLE, -1)],
         ),
-        "flipper.L": Track(fwd=_arm_l, out=6),
-        "flipper.R": Track(fwd=scaled(_arm_l, -1), out=6),
-        # Hands trail the arms (follow-through).
-        "hand.L": Track(delay=0.07, fwd=scaled(_arm_l, 0.4)),
-        "hand.R": Track(delay=0.07, fwd=scaled(_arm_l, -0.4)),
+        "flipper.L": Track(fwd=_arm_l, out=_arm_lift),
+        "flipper.R": Track(fwd=scaled(_arm_l, -1), out=_arm_lift),
         # Right foot swings while the left is planted, and vice versa.
         "foot.R": _foot(0.0),
         "foot.L": _foot(STEP),
@@ -226,9 +226,9 @@ look = Clip(
     },
 )
 
-# A cartoon hello: wind up, arm shoots up overhead, the hand waggles from
-# the wrist while the arm sways, a friendly head tilt, then it drops.
-_waggle = [(0, 0), (0.3, 10), (0.44, 38), (0.58, -30), (0.72, 38), (0.86, -30), (1.0, 36), (1.14, -28), (1.28, 32), (1.42, -20), (1.6, 0), (2.2, 0)]
+# A cartoon hello: wind up, the flipper shoots up and out and flaps hello
+# from the shoulder, a friendly head tilt, then it drops.
+_flaps = [(0.44, 16), (0.58, -12), (0.72, 16), (0.86, -12), (1.0, 14), (1.14, -10), (1.28, 12), (1.42, -6)]
 wave = Clip(
     "Wave",
     2.2,
@@ -236,16 +236,15 @@ wave = Clip(
         "flipper.R": Track(
             # Up and out to the side, tipped towards the viewer so it reads
             # in silhouette (straight overhead it hides behind the head).
-            out=[(0, 0), (0.12, -8), (0.32, 98), (0.4, 105), (0.5, 94), (0.75, 100), (1.0, 91), (1.25, 98), (1.55, 91), (1.8, -8), (1.95, 3), (2.2, 0)],
+            out=[(0, 0), (0.12, -8), (0.32, 98)] + [(t, 100 + v) for t, v in _flaps] + [(1.55, 98), (1.8, -8), (1.95, 3), (2.2, 0)],
             fwd=[(0, 0), (0.12, -10), (0.32, 28), (1.55, 28), (1.8, 0), (2.2, 0)],
         ),
-        "hand.R": Track(delay=0.03, out=_waggle),
         "flipper.L": Track(delay=0.1, out=[(0, 0), (0.4, 6), (1.6, 6), (1.9, 0), (2.2, 0)]),
         "body": Track(
             ry=[(0, 0), (0.12, -2), (0.4, 6), (1.55, 6), (1.9, 0), (2.2, 0)],
             sq=[(0, 0), (0.12, -0.04), (0.32, 0.03), (0.5, 0), (2.2, 0)],
         ),
-        # Tilts towards the waving arm, bobbing a beat behind the hand.
+        # Tilts towards the waving flipper, bobbing a beat behind the flaps.
         "head": Track(
             delay=0.05,
             ry=[(0, 0), (0.4, -11), (0.58, -13), (0.72, -9), (0.86, -13), (1.0, -9), (1.14, -12), (1.28, -9), (1.55, -10), (1.9, 0), (2.2, 0)],
@@ -254,7 +253,7 @@ wave = Clip(
     },
 )
 
-# "You!": pulls back, thrusts an arm out at the viewer, two little jabs with
+# "You!": pulls back, thrusts a flipper out at the viewer, two little jabs with
 # nods, then drops it.
 point = Clip(
     "Point",
@@ -264,7 +263,6 @@ point = Clip(
             fwd=[(0, 0), (0.15, -22), (0.36, 92), (0.46, 84), (0.7, 88), (0.8, 80), (0.9, 88), (1.0, 82), (1.35, 84), (1.65, -5), (1.8, 2), (1.9, 0)],
             out=[(0, 0), (0.36, 30), (1.35, 30), (1.65, 0), (1.9, 0)],
         ),
-        "hand.R": Track(delay=0.04, fwd=[(0, 0), (0.15, -10), (0.36, -6), (1.35, -6), (1.65, 0), (1.9, 0)]),
         "body": Track(
             rx=[(0, 0), (0.15, -4), (0.4, 7), (1.35, 6), (1.7, 0), (1.9, 0)],
             rz=[(0, 0), (0.36, 6), (1.35, 6), (1.7, 0), (1.9, 0)],
@@ -276,17 +274,16 @@ point = Clip(
     },
 )
 
-# "Who knows?": shoulders up, arms out with the hands flicked up, head tilt.
+# "Who knows?": shoulders up, flippers out to the sides, head tilt.
 shrug = Clip(
     "Shrug",
     1.7,
     tracks={
         **both(
             "flipper",
-            out=[(0, 0), (0.1, -5), (0.32, 58), (0.42, 52), (1.05, 55), (1.35, -4), (1.5, 2), (1.7, 0)],
+            out=[(0, 0), (0.1, -5), (0.32, 66), (0.42, 58), (1.05, 62), (1.35, -4), (1.5, 2), (1.7, 0)],
             fwd=[(0, 0), (0.32, 28), (1.05, 28), (1.35, 0), (1.7, 0)],
         ),
-        **both("hand", delay=0.03, out=[(0, 0), (0.32, 38), (0.42, 30), (1.05, 32), (1.35, 0), (1.7, 0)]),
         "body": Track(
             lz=[(0, 0), (0.1, -0.01), (0.3, 0.03), (1.05, 0.03), (1.3, 0), (1.7, 0)],
             sq=[(0, 0), (0.1, -0.03), (0.3, 0.04), (1.05, 0.035), (1.3, -0.01), (1.5, 0), (1.7, 0)],
@@ -300,17 +297,17 @@ shrug = Clip(
     },
 )
 
-# "Hmm...": hand up to the side of the head for a scratch, looking up.
-_scratch = [(0, 0), (0.42, -36)] + [(0.5 + i * 0.1, -26 if i % 2 else -46) for i in range(12)] + [(1.75, -36), (2.05, 0), (2.5, 0)]
+# "Hmm...": a flipper up to the side of the head, rubbing it back and forth
+# for a scratch, looking up.
+_rub = [(0.5 + i * 0.1, i % 2) for i in range(12)]
 scratch = Clip(
     "Scratch",
     2.5,
     tracks={
         "flipper.R": Track(
-            out=[(0, 0), (0.12, -6), (0.42, 122), (0.5, 118), (1.75, 118), (2.05, -6), (2.2, 2), (2.5, 0)],
-            fwd=[(0, 0), (0.42, 12), (1.75, 12), (2.05, 0), (2.5, 0)],
+            out=[(0, 0), (0.12, -6), (0.42, 112)] + [(t, 108 + 8 * k) for t, k in _rub] + [(1.75, 112), (2.05, -6), (2.2, 2), (2.5, 0)],
+            fwd=[(0, 0), (0.42, 12)] + [(t, 6 + 12 * k) for t, k in _rub] + [(1.75, 12), (2.05, 0), (2.5, 0)],
         ),
-        "hand.R": Track(out=_scratch),
         "head": Track(
             delay=0.05,
             ry=[(0, 0), (0.45, 10), (1.75, 9), (2.1, 0), (2.5, 0)],
@@ -321,7 +318,7 @@ scratch = Clip(
     },
 )
 
-# A big stretch with a yawn: arms overhead, lean back, eyes shut, then flop.
+# A big stretch with a yawn: flippers overhead, lean back, eyes shut, then flop.
 stretch = Clip(
     "Stretch",
     2.8,
@@ -331,7 +328,6 @@ stretch = Clip(
             out=[(0, 0), (0.15, -6), (0.6, 108), (1.55, 112), (1.85, -10), (2.05, 4), (2.3, 0), (2.8, 0)],
             fwd=[(0, 0), (0.6, 8), (1.55, 8), (1.85, 0), (2.8, 0)],
         ),
-        **both("hand", delay=0.05, out=[(0, 0), (0.6, -22), (1.55, -26), (1.85, 0), (2.8, 0)]),
         "body": Track(
             sq=[(0, 0), (0.15, -0.03), (0.6, 0.06), (1.55, 0.065), (1.85, -0.04), (2.1, 0.01), (2.4, 0), (2.8, 0)],
             rx=[(0, 0), (0.6, -8), (1.55, -9), (1.9, 0), (2.8, 0)],
@@ -345,7 +341,7 @@ stretch = Clip(
     },
 )
 
-# Hands on hips, chest out, tapping a foot.
+# Flippers back on his hips, chest out, tapping a foot.
 _tap = [(0, 0), (0.7, 0)] + [(0.8 + i * 0.15, -16 if i % 2 == 0 else 0) for i in range(8)] + [(2.2, 0), (2.6, 0)]
 hips = Clip(
     "Hips",
@@ -353,10 +349,9 @@ hips = Clip(
     tracks={
         **both(
             "flipper",
-            fwd=[(0, 0), (0.3, -28), (2.2, -28), (2.5, 0), (2.6, 0)],
-            out=[(0, 0), (0.3, 42), (2.2, 42), (2.5, 0), (2.6, 0)],
+            fwd=[(0, 0), (0.3, -38), (2.2, -38), (2.5, 0), (2.6, 0)],
+            out=[(0, 0), (0.3, 30), (2.2, 30), (2.5, 0), (2.6, 0)],
         ),
-        **both("hand", delay=0.03, out=[(0, 0), (0.3, -45), (2.2, -45), (2.5, 0), (2.6, 0)]),
         "body": Track(
             rx=[(0, 0), (0.3, -6), (2.2, -6), (2.5, 0), (2.6, 0)],
             sq=[(0, 0), (0.3, 0.02), (2.2, 0.02), (2.5, 0), (2.6, 0)],
@@ -381,8 +376,8 @@ hop = Clip(
     "Hop",
     HOP_CROUCH + HOP_AIR + HOP_SETTLE,
     tracks={
-        # Crouch with arms back, jump with both arms up ("yay!"), squash on
-        # landing as the arms come down past the hips, wobble back.
+        # Crouch with flippers back, jump with both flippers up ("yay!"),
+        # squash on landing as they come down past the hips, wobble back.
         "body": Track(
             sq=[(0, 0), (HOP_CROUCH, -0.17), (0.22, 0.12), (0.36, 0.02), (_land - 0.06, 0.03), (_land, -0.15), (_land + 0.08, 0.05), (_land + 0.18, -0.02), (_land + 0.3, 0.01), (_land + HOP_SETTLE, 0)],
             rx=[(0, 0), (HOP_CROUCH, 8), (0.3, -4), (_land - 0.06, 4), (_land + 0.04, 6), (_land + 0.24, 0), (_land + HOP_SETTLE, 0)],
@@ -393,7 +388,6 @@ hop = Clip(
             out=[(0, 0), (HOP_CROUCH, 8), (0.3, 88), (0.45, 102), (_land - 0.04, 98), (_land + 0.06, 32), (_land + 0.16, -6), (_land + 0.3, 5), (_land + 0.45, 0), (_land + HOP_SETTLE, 0)],
             fwd=[(0, 0), (HOP_CROUCH, -28), (0.3, 10), (_land, 8), (_land + 0.2, 0), (_land + HOP_SETTLE, 0)],
         ),
-        **both("hand", delay=0.05, out=[(0, 0), (HOP_CROUCH, -10), (0.32, 25), (_land, 15), (_land + 0.12, -20), (_land + 0.3, 0), (_land + HOP_SETTLE, 0)]),
         "foot.L": Track(**_feet_hop),
         "foot.R": Track(**_feet_hop),
         "head": Track(
@@ -405,7 +399,7 @@ hop = Clip(
 
 
 def _dance():
-    # A little boogie: bounce on the beat, sway side to side, arms bent up in
+    # A little boogie: bounce on the beat, sway side to side, flippers up in
     # front swinging along with the body.
     beat = 0.4
     beats = 6
@@ -423,20 +417,17 @@ def _dance():
             foot_r.append((t + beat / 2, 0.05 if side > 0 else 0))
     end = [(length, 0)]
     raised = [(0, 0), (0.25, 1), (length - 0.25, 1), (length, 0)]
-    arms = dict(fwd=scaled(raised, 55), out=scaled(raised, 16))
-    hands = dict(fwd=scaled(raised, 40), out=scaled(raised, -25))
+    flippers = dict(fwd=scaled(raised, 40), out=scaled(raised, 28))
     return Clip(
         "Dance",
         length,
         tracks={
             "body": Track(ry=sway, rz=scaled(sway, 0.6), lz=bounce + end, sq=sq + end),
             "head": Track(delay=0.08, ry=scaled(sway, -0.6), rx=[(t, 4 * (i % 2)) for i, (t, _) in enumerate(bounce)] + end),
-            # Leaning left (+) swings the arms to his left: the left arm out,
-            # the right arm in.
-            "flipper.L": Track(delay=0.05, swing=scaled(sway, -2.2), **arms),
-            "flipper.R": Track(delay=0.05, swing=scaled(sway, 2.2), **arms),
-            "hand.L": Track(delay=0.1, **hands),
-            "hand.R": Track(delay=0.1, **hands),
+            # Leaning left (+) swings the flippers to his left: the left one
+            # out, the right one in.
+            "flipper.L": Track(delay=0.05, swing=scaled(sway, -2.2), **flippers),
+            "flipper.R": Track(delay=0.05, swing=scaled(sway, 2.2), **flippers),
             "foot.L": Track(lz=[(0, 0)] + foot_l + end),
             "foot.R": Track(lz=[(0, 0)] + foot_r + end),
         },

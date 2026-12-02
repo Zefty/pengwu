@@ -6,9 +6,9 @@ Rig and animate Pengwu, then export the web model.
         [--preview /tmp/previews [--clips Walk,Wave]]
 
 pudgy.blend stays the untouched source mesh. This script replaces its
-flippers (bumps fused to the body, which can't move like arms) with new arms
-that grow out of the shoulders (see arms.py), adds a small skeleton (body,
-head, shoulders, arms, hands, feet, eyelids), skins the mesh with weights
+flippers (bumps fused to the body, which can't move) with new ones that grow
+out of the shoulders and swing whole (see arms.py), adds a small skeleton
+(body, head, shoulders, flippers, feet, eyelids), skins the mesh with weights
 measured from its shape, bakes the clips authored in clips.py, pads the
 texture (see texture.py) and exports a single GLB. Re-run it after editing
 the mesh or any clip.
@@ -148,13 +148,12 @@ def build_rig(mesh_obj, limbs):
     bone("body", (0, 0, -0.95), (0, 0, 0.12), "root")
     bone("head", (0, 0, 0.12), (0, 0, 0.95), "body")
     for side, sign in (("L", 1), ("R", -1)):
-        # Each arm bends out of the shoulder in two halves (the shoulder bone
-        # turns half as far as the arm, both about the same point) and curls
-        # at the wrist, for waves, scratches and hands on hips.
+        # Each flipper swings whole about its shoulder pivot. The shoulder
+        # bone, its parent, turns half as far about the same point and
+        # carries only the flipper's top, buried in the body.
         limb = limbs[side]
-        bone(f"shoulder.{side}", limb.pivot, limb.bent, "body")
-        bone(f"flipper.{side}", limb.pivot, limb.wrist, f"shoulder.{side}")
-        bone(f"hand.{side}", limb.wrist, limb.tip, f"flipper.{side}").use_connect = True
+        bone(f"shoulder.{side}", limb.pivot, limb.mid, "body")
+        bone(f"flipper.{side}", limb.pivot, limb.tip, f"shoulder.{side}")
         f = feet[side]
         bone(f"foot.{side}", (f.x, f.y + 0.1, -0.84), (f.x, f.y - 0.15, -0.9), "root")
         centre, _ = eyes[side]
@@ -164,8 +163,8 @@ def build_rig(mesh_obj, limbs):
     # Weights, measured from the mesh (see the masks in the docstrings).
     x, y, z = co[:, 0], co[:, 1], co[:, 2]
     ax = np.abs(x)
-    # Arms: the new geometry from remodel_arms(), by side and by distance
-    # along the arm.
+    # Flippers: the new geometry from remodel_arms(), by side and by
+    # distance along the flipper.
     arm_side = np.zeros(len(mesh.vertices), dtype=np.int32)
     mesh.attributes["arm"].data.foreach_get("value", arm_side)
     arm_t = np.zeros(len(mesh.vertices), dtype=np.float32)
@@ -178,13 +177,11 @@ def build_rig(mesh_obj, limbs):
     for side, sign in (("L", 1), ("R", -1)):
         on_arm = (arm_side == sign).astype(np.float32)
         limb = limbs[side]
-        # The top turns with the shoulder (half as far), the rest with the
-        # arm; the hand's share ramps in after that.
+        # The buried top turns with the shoulder (half as far), everything
+        # that shows with the flipper.
         own = smoothstep(*limb.bend, arm_t)
-        hand = smoothstep(*limb.ramp, arm_t)
         weights[f"shoulder.{side}"] = on_arm * (1 - own)
-        weights[f"flipper.{side}"] = on_arm * own * (1 - hand)
-        weights[f"hand.{side}"] = on_arm * hand
+        weights[f"flipper.{side}"] = on_arm * own
         weights[f"foot.{side}"] = foot * (co[:, 0] * sign > 0)
     rest = 1 - (arm_side != 0) - foot
     for side, sign in (("L", 1), ("R", -1)):
@@ -236,7 +233,7 @@ def pose(pb, rot=None, loc=None, scale=None):
 def to_pose(bone, v):
     """Channel values from clips.py -> pose() arguments for this bone."""
     rot = [v.get("rx", 0.0), v.get("ry", 0.0), v.get("rz", 0.0)]
-    if bone.startswith(("flipper.", "hand.")):
+    if bone.startswith("flipper."):
         sign = 1 if bone.endswith(".L") else -1
         rot[0] -= v.get("fwd", 0.0)  # tip forwards
         rot[1] -= v.get("out", 0.0) * sign  # away from the body, and up
