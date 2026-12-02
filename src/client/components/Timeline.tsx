@@ -13,9 +13,16 @@ import { PenguinFootprint } from "./icons/PenguinFootprint";
 
 const experiences = [
 	{
+		title: "Software Engineer II",
+		company: "Microsoft",
+		period: "2026 - Present",
+		description: `I work on Azure Container Registry, the managed service for storing and building container images and OCI artifacts on Azure.`,
+		technologies: ["Go", ".NET/C#", "Docker", "Kubernetes", "Azure"],
+	},
+	{
 		title: "Software Engineer",
 		company: "Kiwibank",
-		period: "2024 - Present",
+		period: "2024 - 2026",
 		description: `In the Developer Experience Hub, I primarily worked on:
 		- Scaling adoption of our internal developer portal (Backstage) to 1,000+ engineers.
 		- Internal tools such as streamlining CI/CD pipelines, automations, and infrastructure for deployment efficiency.`,
