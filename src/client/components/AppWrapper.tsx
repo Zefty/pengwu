@@ -1,13 +1,12 @@
 import { useLocation } from "@tanstack/react-router";
-import { Activity, lazy, Suspense, useRef } from "react";
+import { MotionConfig } from "motion/react";
+import { Activity, useRef } from "react";
+import { ScrollContainerContext } from "../lib/scroll";
 import { Footer } from "./Footer";
+import { JourneyNav } from "./JourneyNav";
 import { OceanBackground } from "./OceanBackground";
 import { ThreeLoader } from "./three/ThreeLoader";
 import { ScrollArea } from "./ui/scroll-area";
-
-const PengwuCanvas = lazy(() =>
-	import("./three/PengwuCanvas").then((m) => ({ default: m.PengwuCanvas })),
-);
 
 export function AppWrapper({ children }: { children: React.ReactNode }) {
 	const containerRef = useRef<HTMLDivElement | null>(null);
@@ -17,20 +16,20 @@ export function AppWrapper({ children }: { children: React.ReactNode }) {
 	const isHomePage = pathname === "/";
 
 	return (
-		<>
-			<OceanBackground className="-z-10" />
-			<Activity mode={isHomePage ? "visible" : "hidden"}>
-				<ThreeLoader />
-			</Activity>
-			<ScrollArea className="h-screen w-screen" ref={containerRef}>
+		<MotionConfig reducedMotion="user">
+			<ScrollContainerContext value={containerRef}>
+				<OceanBackground className="-z-20" scrollRef={containerRef} />
 				<Activity mode={isHomePage ? "visible" : "hidden"}>
-					<Suspense fallback={null}>
-						<PengwuCanvas containerRef={containerRef} />
-					</Suspense>
+					<ThreeLoader />
+					<JourneyNav />
 				</Activity>
-				{children}
-				<Footer />
-			</ScrollArea>
-		</>
+				<ScrollArea className="h-dvh w-screen" ref={containerRef}>
+					<div className="relative isolate">
+						{children}
+						<Footer />
+					</div>
+				</ScrollArea>
+			</ScrollContainerContext>
+		</MotionConfig>
 	);
 }

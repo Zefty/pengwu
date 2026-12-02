@@ -1,15 +1,15 @@
+import { IconBuilding, IconCalendar } from "@tabler/icons-react";
 import {
-	IconBuilding,
-	IconCalendar,
-	IconChevronDown,
-} from "@tabler/icons-react";
-import { motion, type Variants } from "motion/react";
-import { Badge } from "@/client/components/ui/badge";
-import {
-	Collapsible,
-	CollapsibleContent,
-	CollapsibleTrigger,
-} from "./ui/collapsible";
+	motion,
+	useMotionTemplate,
+	useReducedMotion,
+	useScroll,
+	useSpring,
+	type Variants,
+} from "motion/react";
+import { useRef } from "react";
+import { useScrollContainer } from "../lib/scroll";
+import { PenguinFootprint } from "./icons/PenguinFootprint";
 
 const experiences = [
 	{
@@ -17,15 +17,14 @@ const experiences = [
 		company: "Kiwibank",
 		period: "2024 - Present",
 		description: `In the Developer Experience Hub, I primarily worked on:
-        - Scaling adoption of our internal developer portal (Backstage) to 1,000+ engineers.
-        - Internal tools such as streamlining CICD pipelines, automations, and infrastructure for deployment efficiency.
-        `,
+		- Scaling adoption of our internal developer portal (Backstage) to 1,000+ engineers.
+		- Internal tools such as streamlining CI/CD pipelines, automations, and infrastructure for deployment efficiency.`,
 		technologies: [
 			"React",
 			"Node.js",
 			"TypeScript",
 			".NET/C#",
-			"bash",
+			"Bash",
 			"Postgres",
 			"Docker",
 			"Kubernetes",
@@ -37,12 +36,12 @@ const experiences = [
 		company: "FNZ",
 		period: "2023 - 2024",
 		description: `FNZ is a global provider of end-to-end wealth management platforms.
-		I worked as a full-stack developer across multiple client projects, building responsive web interfaces and highly performant APIs for various finanical platforms.`,
+		I worked as a full-stack developer across multiple client projects, building responsive web interfaces and highly performant APIs for various financial platforms.`,
 		technologies: [
 			".NET/C#",
 			"VB.NET",
-			"TSQL",
-			"ASP Webforms",
+			"T-SQL",
+			"ASP.NET Web Forms",
 			"API Development",
 		],
 	},
@@ -57,101 +56,150 @@ const experiences = [
 	},
 ];
 
-const itemVariants = {
-	hidden: { opacity: 0, y: 24 },
-	visible: {
-		opacity: 1,
-		y: 0,
-		transition: {
-			duration: 0.5,
-			ease: "easeOut",
-		},
-	},
-} as Variants;
-
-export default function Timeline() {
-	return (
-		<div className="md:w-2xl lg:w-4xl mx-auto py-12 md:py-20 px-6">
-			<div className="relative ml-3">
-				{/* Timeline line */}
-				<div className="absolute left-0 top-4 bottom-0 border-l-2 border-primary" />
-				<motion.div
-					initial="hidden"
-					whileInView="visible"
-					transition={{ staggerChildren: 0.5 }}
-				>
-					{experiences.map(
-						({ company, description, period, technologies, title }) => (
-							<motion.div
-								key={company}
-								variants={itemVariants}
-								initial="hidden"
-								whileInView="visible"
-								className="relative pl-8 pb-12 last:pb-0"
-							>
-								{/* Timeline dot */}
-								<div className="absolute size-4 -translate-x-1/2 left-px top-3 rounded-full bg-primary" />
-
-								{/* Content */}
-								<div className="space-y-3">
-									<div className="flex items-center gap-2.5">
-										<div className="shrink-0 h-9 w-9 bg-accent rounded-full flex items-center justify-center">
-											<IconBuilding className="h-5 w-5 text-muted-foreground" />
-										</div>
-										<span className="text-xl font-medium">{company}</span>
-									</div>
-									<TimelineContent
-										title={title}
-										date={period}
-										description={description}
-									/>
-									<div className="flex flex-wrap gap-2">
-										{technologies.map((tech) => (
-											<Badge
-												key={tech}
-												variant="secondary"
-												className="rounded-full md:text-sm p-3"
-											>
-												{tech}
-											</Badge>
-										))}
-									</div>
-								</div>
-							</motion.div>
-						),
-					)}
-				</motion.div>
-			</div>
-		</div>
-	);
+/** Turns the "- bullet" lines in a description into paragraphs and lists. */
+function parseDescription(text: string) {
+	const lines = text
+		.split("\n")
+		.map((line) => line.trim())
+		.filter(Boolean);
+	const blocks: Array<
+		{ type: "p"; text: string } | { type: "ul"; items: string[] }
+	> = [];
+	for (const line of lines) {
+		if (line.startsWith("- ")) {
+			const last = blocks.at(-1);
+			if (last?.type === "ul") last.items.push(line.slice(2));
+			else blocks.push({ type: "ul", items: [line.slice(2)] });
+		} else {
+			const last = blocks.at(-1);
+			if (last?.type === "p") last.text += ` ${line}`;
+			else blocks.push({ type: "p", text: line });
+		}
+	}
+	return blocks;
 }
 
-function TimelineContent({
-	title,
-	date,
-	description,
-}: {
-	title: string;
-	date: string;
-	description: string;
-}) {
+const EASE_OUT = [0.23, 1, 0.32, 1] as const;
+
+const itemVariants: Variants = {
+	hidden: { opacity: 0, transform: "translateY(24px)" },
+	visible: {
+		opacity: 1,
+		transform: "translateY(0px)",
+		transition: { duration: 0.6, ease: EASE_OUT },
+	},
+};
+
+const markerVariants: Variants = {
+	hidden: {
+		backgroundColor: "oklch(0.24 0.04 264)",
+		color: "oklch(0.8 0.03 250)",
+		transform: "scale(0.85)",
+	},
+	visible: {
+		backgroundColor: "oklch(0.87 0.15 88)",
+		color: "oklch(0.22 0.05 262)",
+		transform: "scale(1)",
+		transition: { type: "spring", duration: 0.5, bounce: 0.35, delay: 0.15 },
+	},
+};
+
+export default function Timeline() {
+	const containerRef = useScrollContainer();
+	const listRef = useRef<HTMLDivElement>(null);
+	const reduce = useReducedMotion();
+	const { scrollYProgress } = useScroll({
+		container: containerRef,
+		target: listRef,
+		offset: ["start 70%", "end 60%"],
+	});
+	const progress = useSpring(scrollYProgress, { stiffness: 120, damping: 28 });
+	const fill = useMotionTemplate`scaleY(${reduce ? scrollYProgress : progress})`;
+
 	return (
-		<Collapsible className="hover:bg-muted/50 data-open:bg-muted/50 rounded-lg p-4 w-full">
-			<CollapsibleTrigger className="group flex justify-between text-start w-full gap-4">
-				<div>
-					<span className="text-xl md:text-2xl lg:text-3xl font-semibold tracking-[-0.01em] text-start">
-						{title}
-					</span>
-					<div className="flex items-center gap-2 mt-2 text-md font-semibold">
-						<IconCalendar className="h-4 w-4" />
-						<span>{date}</span>
-					</div>
-				</div>
-				<IconChevronDown className="self-start stroke-3 group-data-panel-open:rotate-180 transition-transform duration-350 ease-out" />
-			</CollapsibleTrigger>
-			<CollapsibleContent className="font-normal pt-6 text-sm md:text-lg text-primary/95 text-pretty whitespace-pre-line">
-				{description}
-			</CollapsibleContent>
-		</Collapsible>
+		<div ref={listRef} className="relative">
+			{/* Trail line, fills as you scroll through the roles */}
+			<div
+				aria-hidden
+				className="absolute top-5 bottom-5 left-5 w-px -translate-x-1/2 bg-white/12 md:left-6"
+			/>
+			<motion.div
+				aria-hidden
+				className="absolute top-5 bottom-5 left-5 w-px -translate-x-1/2 origin-top bg-beak md:left-6"
+				style={{ transform: fill }}
+			/>
+
+			<ol className="relative grid gap-8 md:gap-12">
+				{experiences.map((exp) => (
+					<motion.li
+						key={exp.company}
+						initial="hidden"
+						whileInView="visible"
+						viewport={{ root: containerRef, once: true, amount: 0.35 }}
+						className="relative grid grid-cols-[2.5rem_1fr] gap-4 md:grid-cols-[3rem_1fr] md:gap-8"
+					>
+						<motion.span
+							variants={markerVariants}
+							aria-hidden
+							className="relative z-10 mt-6 grid size-10 place-items-center rounded-full ring-4 ring-ink-950/70 md:size-12"
+						>
+							<PenguinFootprint className="size-5 -rotate-90 md:size-6" />
+						</motion.span>
+
+						<motion.article
+							variants={itemVariants}
+							className="glass rounded-[1.75rem] p-6 md:p-8"
+						>
+							<header className="flex flex-col gap-3 md:flex-row md:items-start md:justify-between">
+								<div>
+									<h3 className="text-2xl font-semibold tracking-tight md:text-3xl">
+										{exp.title}
+									</h3>
+									<p className="mt-1.5 flex items-center gap-2 text-lg font-medium text-beak">
+										<IconBuilding className="size-4.5" stroke={2} />
+										{exp.company}
+									</p>
+								</div>
+								<span className="flex w-fit items-center gap-2 rounded-full bg-white/6 px-3 py-1.5 text-sm font-medium text-frost tabular-nums ring-1 ring-white/10">
+									<IconCalendar className="size-4" stroke={2} />
+									{exp.period}
+								</span>
+							</header>
+
+							<div className="mt-5 flex max-w-[68ch] flex-col gap-3 text-pretty text-frost md:text-lg">
+								{parseDescription(exp.description).map((block) =>
+									block.type === "p" ? (
+										<p key={block.text}>{block.text}</p>
+									) : (
+										<ul key={block.items[0]} className="flex flex-col gap-2">
+											{block.items.map((item) => (
+												<li key={item} className="flex gap-3">
+													<span
+														aria-hidden
+														className="mt-2.5 size-1.5 shrink-0 rounded-full bg-beak/80"
+													/>
+													{item}
+												</li>
+											))}
+										</ul>
+									),
+								)}
+							</div>
+
+							<ul className="mt-6 flex flex-wrap gap-2">
+								{exp.technologies.map((tech) => (
+									<li
+										key={tech}
+										className="rounded-full bg-white/6 px-3 py-1 text-sm font-medium text-frost ring-1 ring-white/10"
+									>
+										{tech}
+									</li>
+								))}
+							</ul>
+						</motion.article>
+					</motion.li>
+				))}
+			</ol>
+		</div>
 	);
 }

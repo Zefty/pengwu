@@ -11,3 +11,6 @@ count.txt
 .output
 .vinxi
 todos.json
+
+# Blender rig script imports
+__pycache__/

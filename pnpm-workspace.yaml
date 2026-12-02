@@ -1,0 +1,8 @@
+# Supply-chain hardening: never resolve a version published less than
+# 14 days ago (20160 minutes). Gives the community time to catch and pull
+# compromised or broken releases before they land here.
+minimumReleaseAge: 20160
+
+# Only these packages may run install/postinstall scripts.
+onlyBuiltDependencies:
+  - esbuild
