@@ -16,6 +16,57 @@ type Project = {
 
 const projects: Project[] = [
 	{
+		title: "marketfy",
+		description:
+			"Find local markets open for stall bookings. Vendors keep one profile for every market, and organisers run their market days from one workspace.",
+		technologies: [
+			"TanStack Start",
+			"TypeScript",
+			"shadcn/ui",
+			"Tailwind CSS",
+			"Better Auth",
+			"Drizzle",
+			"Postgres",
+		],
+		link: "https://marketfy.app/",
+		img: "/marketfy.jpg",
+		span: "md:col-span-7",
+	},
+	{
+		title: "gexpense",
+		description:
+			"Scan receipts into your own Google Sheets and Drive. It reads the supplier, date and amount for you, then files the original next to its row.",
+		technologies: [
+			"TanStack Start",
+			"Expo",
+			"TypeScript",
+			"Google APIs",
+			"Better Auth",
+			"Drizzle",
+			"Postgres",
+		],
+		link: "https://gexpense.app/",
+		img: "/gexpense.jpg",
+		span: "md:col-span-5",
+	},
+	{
+		title: "capypulse",
+		description:
+			"A blood pressure diary for iPhone and the web. Snap your monitor to log a reading, get reminders, and keep a report ready for your doctor.",
+		technologies: [
+			"TanStack Start",
+			"Expo",
+			"TypeScript",
+			"Better Auth",
+			"Drizzle",
+			"Postgres",
+			"Cloudflare Workers",
+		],
+		link: "https://capypulse.app/",
+		img: "/capypulse.jpg",
+		span: "md:col-span-5",
+	},
+	{
 		title: "gettinghired",
 		description:
 			"An inbox-powered job application tracker for helping you get hired!",
@@ -28,7 +79,7 @@ const projects: Project[] = [
 			"tRPC",
 			"Postgres",
 		],
-		link: "https://gettinghired.vercel.app/",
+		link: "https://gettinghired.app/",
 		img: "/gettinghired.png",
 		span: "md:col-span-7",
 	},
@@ -39,25 +90,7 @@ const projects: Project[] = [
 		link: "https://pengwu.vercel.app/",
 		source: "https://github.com/Zefty/pengwu",
 		img: "/pengwu.jpg",
-		span: "md:col-span-5",
-	},
-	{
-		title: "bpdiary",
-		description:
-			"A simple, friendly hobby project that helps you keep tabs on your blood pressure without the hassle.",
-		technologies: [
-			"Next.js",
-			"TypeScript",
-			"shadcn/ui",
-			"Tailwind CSS",
-			"Drizzle",
-			"tRPC",
-			"Postgres",
-		],
-		link: "https://bpdiary.vercel.app/",
-		source: "https://github.com/Zefty/bpdiary",
-		img: "/bpdiary.png",
-		span: "md:col-span-5",
+		span: "md:col-span-7",
 	},
 	{
 		title: "dev-notes",
@@ -67,7 +100,7 @@ const projects: Project[] = [
 		link: "https://github.com/Zefty/dev-notes",
 		img: "/devnotes.svg",
 		fit: "contain",
-		span: "md:col-span-7",
+		span: "md:col-span-5",
 	},
 ];
 
