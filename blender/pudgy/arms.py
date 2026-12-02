@@ -59,18 +59,19 @@ TUCK = 0.006
 TOP_ANGLE = 12.0
 SWEEP = (0.0, 0.15)
 # The flipper's outline seen from the side: circles (distance along it,
-# half-width) wrapped smoothly. The first sits up inside the body. A plush
-# flipper: broad at the shoulder (~0.36 across), short, with a blunt tip.
-OUTLINE = ((-0.06, 0.11), (0.14, 0.18), (0.4, 0.095))
+# half-width) wrapped smoothly. A plush flipper: broad at the shoulder
+# (~0.36 across), short, with a blunt tip. The first circle sits well up
+# inside the body, so the flipper is already full where it comes out.
+OUTLINE = ((-0.2, 0.15), (0.12, 0.18), (0.4, 0.095))
 FLAT = 0.72  # thickness / width: puffy, like a stuffed toy's
-ROOT_FLAT = 0.36  # ... flatter where it comes out of the shoulder, so it
-ROOT_END = 0.3  # leaves the body at a graze, filling out by here
+ROOT_FLAT = 0.62  # ... a touch flatter where it comes out of the shoulder,
+ROOT_END = 0.2  # so it leaves the body at a graze, full by here
 TIP_ROUND = 0.9  # ... and rounder still at the tip
-INNER = 0.6  # the inside face is flatter than the outside
+INNER = 0.4  # the inside face is much flatter, like a plush's against its body
 # The flipper hangs as close as it can with its tip (from CLEAR_FROM along
 # it) CLEARANCE off the belly; above that it presses into the body at rest,
 # like the original flipper's base, and comes away as it lifts.
-CLEAR_FROM = 0.36
+CLEAR_FROM = 0.38
 CLEARANCE = 0.004
 RINGS, SEGMENTS = 48, 28
 # The flipper's buried top turns with a shoulder bone that goes half as far
@@ -78,10 +79,14 @@ RINGS, SEGMENTS = 48, 28
 # over BEND (distances along it), all inside the body: everything that shows
 # moves as one solid piece.
 BEND = (-0.12, 0.0)
-# Within BLEND of the body's skin the flipper is shaded like the skin (its
-# normals ease into the body's), so where it grazes out of the shoulder no
-# outline shows.
-BLEND = 0.08
+# Up at the shoulder the flipper is shaded like the skin within BLEND of it
+# (its normals ease into the body's), so it grows out of the shoulder with
+# no outline: normals facing at least FACING like the skin's (a dot product
+# range) take part, and the blend fades out over BLEND_TO along the flipper,
+# so lower down its crease against the belly still draws its outline.
+BLEND = 0.1
+FACING = (-0.4, 0.2)
+BLEND_TO = (0.06, 0.18)
 
 
 @dataclass
@@ -478,6 +483,8 @@ def _blend_normals(mesh, bodies):
     vertex = np.zeros(n * 3)
     mesh.vertices.foreach_get("normal", vertex)
     vertex = vertex.reshape(-1, 3)
+    along = np.zeros(n, dtype=np.float32)
+    mesh.attributes["arm_t"].data.foreach_get("value", along)
     blended = 0
     for i in np.nonzero(side)[0]:
         body = bodies[int(side[i])]
@@ -487,7 +494,8 @@ def _blend_normals(mesh, bodies):
             continue
         mine = Vector(vertex[i].tolist())
         skin = body.normal(p)
-        w = (1 - float(_ease(0.0, BLEND, d))) * float(_ease(0.0, 0.5, mine.dot(skin)))
+        w = (1 - float(_ease(0.0, BLEND, d))) * float(_ease(*FACING, mine.dot(skin)))
+        w *= 1 - float(_ease(*BLEND_TO, along[i]))
         vertex[i] = np.array(mine.lerp(skin, w).normalized())
         blended += w > 0
     arm_corner = side[loops] != 0
